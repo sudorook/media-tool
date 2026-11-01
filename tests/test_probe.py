@@ -1,0 +1,322 @@
+# SPDX-FileCopyrightText: 2026 sudorook <daemon@nullcodon.com>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Unit tests for FFprobe parsing and Jellyfin version-label formatting."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from media_tool import (
+    MediaInfo,
+    MediaProbeError,
+    StreamDisposition,
+    StreamInfo,
+    format_version_label,
+    probe_media,
+)
+from media_tool.probe import _PROBE_ENTRIES, _PROBE_TIMEOUT_SECONDS
+
+
+def make_stream(
+    index: int,
+    codec_type: str,
+    *,
+    default: bool = False,
+    attached_pic: bool = False,
+    **values: object,
+) -> StreamInfo:
+    return StreamInfo(
+        index=index,
+        codec_type=codec_type,
+        disposition=StreamDisposition(
+            default=default,
+            attached_pic=attached_pic,
+        ),
+        **values,
+    )
+
+
+class ProbeMediaTests(unittest.TestCase):
+    def run_probe(self, payload: object) -> MediaInfo:
+        completed = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout=json.dumps(payload),
+            stderr="",
+        )
+        with patch(
+            "media_tool.probe.subprocess.run",
+            return_value=completed,
+        ) as run:
+            info = probe_media(Path("Movie.2020.mkv"))
+        self.path_argument = run.call_args.args[0][-1]
+        self.command = run.call_args.args[0]
+        self.kwargs = run.call_args.kwargs
+        return info
+
+    def test_builds_argument_list_and_parses_streams(self) -> None:
+        info = self.run_probe(
+            {
+                "streams": [
+                    {
+                        "index": 0,
+                        "codec_type": "video",
+                        "codec_name": "h264",
+                        "width": 1920,
+                        "height": 1080,
+                        "field_order": "progressive",
+                        "disposition": {"default": 1, "attached_pic": 0},
+                    },
+                    {
+                        "index": 1,
+                        "codec_type": "audio",
+                        "codec_name": "aac",
+                        "channels": 6,
+                        "channel_layout": "5.1",
+                        "disposition": {"default": 1, "attached_pic": 0},
+                    },
+                ]
+            }
+        )
+
+        self.assertEqual(
+            self.command,
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                _PROBE_ENTRIES,
+                "-of",
+                "json",
+                str(Path("Movie.2020.mkv").resolve()),
+            ],
+        )
+        self.assertNotIn("shell", self.kwargs)
+        self.assertEqual(self.kwargs["timeout"], _PROBE_TIMEOUT_SECONDS)
+        self.assertEqual(self.kwargs["encoding"], "utf-8")
+        self.assertEqual(self.kwargs["errors"], "replace")
+        self.assertTrue(Path(self.path_argument).is_absolute())
+        self.assertEqual(len(info.streams), 2)
+        self.assertEqual(info.streams[0].height, 1080)
+        self.assertEqual(info.streams[1].channel_layout, "5.1")
+        self.assertTrue(info.streams[1].disposition.default)
+
+    def test_rejects_invalid_disposition_flags(self) -> None:
+        with self.assertRaisesRegex(MediaProbeError, "disposition"):
+            self.run_probe(
+                {
+                    "streams": [
+                        {
+                            "index": 0,
+                            "codec_type": "video",
+                            "width": 1920,
+                            "height": 1080,
+                            "disposition": {"default": "0"},
+                        }
+                    ]
+                }
+            )
+
+    def test_rejects_failed_probe(self) -> None:
+        completed = subprocess.CompletedProcess(
+            args=[],
+            returncode=1,
+            stdout="",
+            stderr="invalid data",
+        )
+        with patch(
+            "media_tool.probe.subprocess.run",
+            return_value=completed,
+        ):
+            with self.assertRaisesRegex(MediaProbeError, "invalid data"):
+                probe_media(Path("Movie.2020.mkv"))
+
+    def test_rejects_missing_ffprobe(self) -> None:
+        with patch(
+            "media_tool.probe.subprocess.run",
+            side_effect=FileNotFoundError,
+        ):
+            with self.assertRaisesRegex(MediaProbeError, "not found"):
+                probe_media(Path("Movie.2020.mkv"))
+
+    def test_rejects_timeout(self) -> None:
+        timeout = subprocess.TimeoutExpired(["ffprobe"], _PROBE_TIMEOUT_SECONDS)
+        with patch(
+            "media_tool.probe.subprocess.run",
+            side_effect=timeout,
+        ):
+            with self.assertRaisesRegex(MediaProbeError, "timed out"):
+                probe_media(Path("Movie.2020.mkv"))
+
+    def test_rejects_unresolvable_path(self) -> None:
+        with patch.object(
+            Path,
+            "resolve",
+            side_effect=OSError("symlink loop"),
+        ):
+            with self.assertRaisesRegex(MediaProbeError, "cannot resolve"):
+                probe_media(Path("Movie.2020.mkv"))
+
+    def test_rejects_invalid_json_and_missing_streams(self) -> None:
+        completed = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout="{not json",
+            stderr="",
+        )
+        with patch(
+            "media_tool.probe.subprocess.run",
+            return_value=completed,
+        ):
+            with self.assertRaisesRegex(MediaProbeError, "invalid JSON"):
+                probe_media(Path("Movie.2020.mkv"))
+
+        completed.stdout = json.dumps({"format": {}})
+        with patch(
+            "media_tool.probe.subprocess.run",
+            return_value=completed,
+        ):
+            with self.assertRaisesRegex(MediaProbeError, "no stream list"):
+                probe_media(Path("Movie.2020.mkv"))
+
+
+class VersionLabelTests(unittest.TestCase):
+    def test_uses_primary_video_and_default_audio(self) -> None:
+        info = MediaInfo(
+            streams=(
+                make_stream(
+                    0,
+                    "video",
+                    attached_pic=True,
+                    width=600,
+                    height=600,
+                ),
+                make_stream(1, "video", width=1920, height=1080),
+                make_stream(
+                    2,
+                    "audio",
+                    channels=2,
+                    channel_layout="stereo",
+                ),
+                make_stream(
+                    3,
+                    "audio",
+                    default=True,
+                    channels=6,
+                    channel_layout="5.1(side)",
+                ),
+            )
+        )
+
+        self.assertEqual(format_version_label(info), "1080p 5.1ch")
+
+    def test_interlaced_video_and_channel_fallback(self) -> None:
+        info = MediaInfo(
+            streams=(
+                make_stream(
+                    0,
+                    "video",
+                    width=1920,
+                    height=1080,
+                    field_order="top_first",
+                ),
+                make_stream(1, "audio", channels=8),
+            )
+        )
+
+        self.assertEqual(format_version_label(info), "1080i 7.1ch")
+
+    def test_less_common_channel_counts_use_speaker_layouts(self) -> None:
+        cases = ((3, "3.0ch"), (4, "4.0ch"), (5, "5.0ch"))
+        for channels, expected in cases:
+            with self.subTest(channels=channels):
+                info = MediaInfo(
+                    streams=(
+                        make_stream(0, "video", width=1920, height=1080),
+                        make_stream(1, "audio", channels=channels),
+                    )
+                )
+                self.assertEqual(format_version_label(info), f"1080p {expected}")
+
+    def test_16_10_and_ultrawide_resolutions(self) -> None:
+        cases = (
+            ((1280, 800), "720p"),
+            ((1920, 1200), "1080p"),
+            ((2560, 1600), "1440p"),
+            ((3440, 1440), "1440p"),
+            ((2560, 1080), "1080p"),
+        )
+        for (width, height), expected in cases:
+            with self.subTest(width=width, height=height):
+                info = MediaInfo(
+                    streams=(
+                        make_stream(
+                            0,
+                            "video",
+                            width=width,
+                            height=height,
+                            field_order="progressive",
+                        ),
+                    )
+                )
+                self.assertEqual(format_version_label(info), expected)
+
+    def test_common_resolution_classes_for_cropped_and_old_formats(self) -> None:
+        cases = (
+            ((1918, 1036, "progressive"), "1080p"),
+            ((1904, 1042, "progressive"), "1080p"),
+            ((1920, 800, "progressive"), "1080p"),
+            ((2048, 1080, "progressive"), "1080p"),
+            ((3840, 1600, "progressive"), "2160p"),
+            ((2560, 1440, "progressive"), "1440p"),
+            ((1440, 1080, "progressive"), "1080p"),
+            ((960, 720, "progressive"), "720p"),
+            ((1280, 536, "progressive"), "720p"),
+            ((720, 576, "progressive"), "576p"),
+            ((704, 576, "progressive"), "576p"),
+            ((720, 480, "progressive"), "480p"),
+            ((640, 480, "progressive"), "480p"),
+            ((720, 480, "top_first"), "480i"),
+            ((720, 576, "top_first"), "576i"),
+            ((1440, 1080, "top_first"), "1080i"),
+        )
+        for (width, height, field_order), expected in cases:
+            with self.subTest(width=width, height=height, scan=field_order):
+                info = MediaInfo(
+                    streams=(
+                        make_stream(
+                            0,
+                            "video",
+                            width=width,
+                            height=height,
+                            field_order=field_order,
+                        ),
+                    )
+                )
+                self.assertEqual(format_version_label(info), expected)
+
+    def test_omits_audio_when_absent(self) -> None:
+        info = MediaInfo(
+            streams=(make_stream(0, "video", width=3840, height=2160),)
+        )
+
+        self.assertEqual(format_version_label(info), "2160p")
+
+    def test_rejects_missing_video_or_dimensions(self) -> None:
+        with self.assertRaisesRegex(MediaProbeError, "no primary video"):
+            format_version_label(MediaInfo(streams=()))
+        with self.assertRaisesRegex(MediaProbeError, "usable width"):
+            format_version_label(
+                MediaInfo(streams=(make_stream(0, "video", height=1080),))
+            )
+        with self.assertRaisesRegex(MediaProbeError, "usable height"):
+            format_version_label(
+                MediaInfo(streams=(make_stream(0, "video", width=1920),))
+            )

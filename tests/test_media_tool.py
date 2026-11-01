@@ -1,0 +1,563 @@
+# SPDX-FileCopyrightText: 2026 sudorook <daemon@nullcodon.com>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Unit tests for media_tool parsing and rename planning."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from media_tool import (
+    InvalidFilenameError,
+    MediaProbeError,
+    RenameExecutionError,
+    RenameOperation,
+    RenamePlan,
+    build_rename_plan,
+    execute_rename_plan,
+    normalize_filename,
+    resolve_language,
+)
+
+
+class LanguageResolutionTests(unittest.TestCase):
+    def test_iso_639_1(self) -> None:
+        self.assertEqual(resolve_language("en").code, "en")
+        self.assertEqual(resolve_language("HI").code, "hi")
+
+    def test_iso_639_2_and_bibliographic_codes(self) -> None:
+        self.assertEqual(resolve_language("eng").code, "en")
+        self.assertEqual(resolve_language("ger").code, "de")
+        self.assertEqual(resolve_language("fre").code, "fr")
+        self.assertEqual(resolve_language("hin").code, "hi")
+
+    def test_language_names(self) -> None:
+        self.assertEqual(resolve_language("English").code, "en")
+        self.assertEqual(resolve_language("english").code, "en")
+        self.assertIsNone(resolve_language("English HI"))
+
+    def test_regional_and_script_tags(self) -> None:
+        self.assertEqual(resolve_language("pt-BR").code, "pt-BR")
+        self.assertEqual(resolve_language("EN-us").code, "en-US")
+        self.assertEqual(resolve_language("CHI(traditional)").code, "zh-Hant")
+        self.assertEqual(resolve_language("CHI (simplified)").code, "zh-Hans")
+        self.assertEqual(resolve_language("zh-Hant").code, "zh-Hant")
+        self.assertEqual(resolve_language("es-LA").code, "es-LA")
+
+    def test_validated_scripts_regions_and_extended_languages(self) -> None:
+        self.assertIsNone(resolve_language("ara-Full"))
+        self.assertEqual(resolve_language("spa-419").code, "es-419")
+        self.assertEqual(resolve_language("zho-yue").code, "yue")
+        self.assertEqual(resolve_language("zho-cmn-hant").code, "cmn-Hant")
+        self.assertEqual(resolve_language("zho-cmn-hans").code, "cmn-Hans")
+
+    def test_unknown_language(self) -> None:
+        self.assertIsNone(resolve_language("not-a-language"))
+
+
+class FilenameNormalizationTests(unittest.TestCase):
+    def assert_normalizes(
+        self,
+        source: str,
+        expected: str,
+        *,
+        is_tv: bool = False,
+    ) -> None:
+        self.assertEqual(normalize_filename(source, is_tv=is_tv), expected)
+        self.assertEqual(normalize_filename(expected, is_tv=is_tv), expected)
+
+    def test_companion_subtitle_languages(self) -> None:
+        self.assert_normalizes("Movie.2020.en.srt", "Movie (2020).en.srt")
+        self.assert_normalizes("Movie.2020-en.srt", "Movie (2020).en.srt")
+        self.assert_normalizes("Movie-en.srt", "Movie.en.srt")
+        self.assert_normalizes("Movie.English.srt", "Movie.en.srt")
+        self.assert_normalizes("Movie.ger.srt", "Movie.de.srt")
+
+    def test_subtitle_full_qualifiers_and_complex_languages(self) -> None:
+        cases = {
+            "SW-ara-full.srt": "SW.ar.srt",
+            "SW-por-br-full.srt": "SW.pt-BR.srt",
+            "SW-por-pt-full.srt": "SW.pt-PT.srt",
+            "SW-spa-es-full.srt": "SW.es-ES.srt",
+            "SW-spa-419-full.srt": "SW.es-419.srt",
+            "SW-zho-yue-full.srt": "SW.yue.srt",
+            "SW-zho-cmn-hant-full.srt": "SW.cmn-Hant.srt",
+            "SW-zho-cmn-hans-full.srt": "SW.cmn-Hans.srt",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assert_normalizes(source, expected)
+        self.assert_normalizes("full.srt", "full.srt")
+
+    def test_language_after_release_metadata_is_idempotent(self) -> None:
+        self.assert_normalizes(
+            "Movie.2020.en.720p.srt", "Movie (2020).en.srt"
+        )
+        self.assert_normalizes(
+            "Movie.2020.(Extended).en.720p.srt", "Movie (2020).en.srt"
+        )
+        self.assert_normalizes(
+            "Movie.2020.en.720p.hi.srt", "Movie (2020).en.sdh.srt"
+        )
+
+    def test_standalone_subtitle_stems(self) -> None:
+        self.assert_normalizes("English.srt", "en.srt")
+        self.assert_normalizes("English HI.srt", "en.sdh.srt")
+        self.assert_normalizes("CHI(traditional).srt", "zh-Hant.srt")
+        self.assert_normalizes("PT-BR.srt", "pt-BR.srt")
+
+    def test_hearing_impaired_parsing(self) -> None:
+        self.assert_normalizes("Movie.hi.srt", "Movie.hi.srt")
+        self.assert_normalizes("Movie.hi.hi.srt", "Movie.hi.sdh.srt")
+        self.assert_normalizes("Movie.2020.en.hi.srt", "Movie (2020).en.sdh.srt")
+        self.assert_normalizes("Movie.sdh.srt", "Movie.sdh.srt")
+        self.assert_normalizes("sdh.srt", "sdh.srt")
+
+    def test_audio_hi_is_hindi_not_sdh(self) -> None:
+        self.assert_normalizes("Movie.hi.aac", "Movie.hi.aac")
+
+    def test_parenthetical_cleanup(self) -> None:
+        self.assert_normalizes("Movie.2020.(Extended).srt", "Movie (2020).srt")
+        self.assert_normalizes("Movie.2020.(Uncut).srt", "Movie (2020).srt")
+        self.assert_normalizes("Movie.2020.(DUAL).srt", "Movie (2020).srt")
+        self.assert_normalizes("(500) Examples.2020.srt", "(500) Examples (2020).srt")
+
+    def test_structured_title_parentheticals_are_preserved(self) -> None:
+        self.assert_normalizes(
+            "Example Feature (Vol. 1).mkv", "Example Feature (Vol. 1).mkv"
+        )
+        self.assert_normalizes(
+            "Movie.2020.(Part 2).mkv", "Movie (2020) (Part 2).mkv"
+        )
+        self.assert_normalizes(
+            "Example Space (Episode IV).1977.mkv",
+            "Example Space (Episode IV) (1977).mkv",
+        )
+
+    def test_non_title_parenthetical_annotations_are_removed(self) -> None:
+        self.assert_normalizes(
+            "Example.Ghost.Story.1987.(Example.Site).1080p.BRRip.x264-RELGROUP.mkv",
+            "Example Ghost Story (1987).mkv",
+        )
+        self.assert_normalizes(
+            "Example.Film.1967.(Example.Director).1080p.BRRip.x264-RELGROUP.mkv",
+            "Example Film (1967).mkv",
+        )
+
+    def test_video_language_metadata_is_removed(self) -> None:
+        self.assert_normalizes("Movie.2020.en.1080p.mkv", "Movie (2020).mkv")
+        self.assert_normalizes("Movie.2020.en.mkv", "Movie (2020).mkv")
+        self.assert_normalizes("The.English.mkv", "The English.mkv")
+
+    def test_movie_version_labels(self) -> None:
+        label = "1080p 5.1ch"
+        self.assertEqual(
+            normalize_filename("Movie.2020.1080p.mkv", version_label=label),
+            "Movie (2020) - 1080p 5.1ch.mkv",
+        )
+        self.assertEqual(
+            normalize_filename(
+                "Movie (2020) - 1080p 5.1ch.mkv",
+                version_label=label,
+            ),
+            "Movie (2020) - 1080p 5.1ch.mkv",
+        )
+        self.assertEqual(
+            normalize_filename(
+                "Movie (2020) - 720p 2.0ch.mkv",
+                version_label=label,
+            ),
+            "Movie (2020) - 1080p 5.1ch.mkv",
+        )
+        self.assertEqual(
+            normalize_filename(
+                "Example.Space.1977.D+77.v2.4.1080p.UHD.BluRay."
+                "x265.HEVC.DTS-RELGROUP.mkv",
+                version_label=label,
+            ),
+            "Example Space (1977) - 1080p 5.1ch.mkv",
+        )
+
+    def test_year_normalization(self) -> None:
+        self.assert_normalizes("Movie.2012.2013.srt", "Movie (2012) 2013.srt")
+        self.assert_normalizes("Movie (2012) 2013.srt", "Movie (2012) 2013.srt")
+        self.assert_normalizes("Movie2001.2020.srt", "Movie2001 (2020).srt")
+
+    def test_release_tags_and_episode_format(self) -> None:
+        self.assert_normalizes(
+            "Movie.2020.WEB-DL.x264-GROUP.mkv", "Movie (2020).mkv"
+        )
+        self.assert_normalizes("Movie.2020.s01e02.mkv", "Movie (2020) S01E02.mkv")
+
+    def test_release_revision_metadata_is_removed(self) -> None:
+        self.assert_normalizes(
+            "Example.Space.1977.D+77.v2.4.1080p.UHD.BluRay."
+            "x265.HEVC.DTS-RELGROUP.mkv",
+            "Example Space (1977).mkv",
+        )
+        self.assert_normalizes("Movie.2020.v2.4.1080p.mkv", "Movie (2020).mkv")
+
+    def test_episode_uploader_revisions_are_removed(self) -> None:
+        self.assert_normalizes(
+            "Show.S01E03v2.1080p.mkv", "Show S01E03.mkv"
+        )
+        self.assert_normalizes(
+            "Show.S01E03.v2.1080p.mkv", "Show S01E03.mkv"
+        )
+
+    def test_tv_seasonless_episodes_assume_season_one(self) -> None:
+        self.assert_normalizes(
+            "Example Anthology.01.(Complete-Multisubs).1080p.BRRip.x264-RELGROUP.mp4",
+            "Example Anthology S01E01.mp4",
+            is_tv=True,
+        )
+        self.assert_normalizes(
+            "Example Anthology.01.en.srt",
+            "Example Anthology S01E01.en.srt",
+            is_tv=True,
+        )
+        self.assert_normalizes(
+            "Show.S02E03.1080p.mkv",
+            "Show S02E03.mkv",
+            is_tv=True,
+        )
+
+    def test_decimal_episode_numbers_are_preserved(self) -> None:
+        self.assert_normalizes("Show.Ep.1.5.1080p.mkv", "Show Ep 1.5.mkv")
+        self.assert_normalizes(
+            "Show.Episode.12.5.1080p.mkv", "Show Episode 12.5.mkv"
+        )
+
+    def test_common_release_tag_variants(self) -> None:
+        self.assert_normalizes(
+            "Movie.2020.Blu-Ray.2160p.mkv", "Movie (2020).mkv"
+        )
+        self.assert_normalizes("Movie.2020.WEBDL.mkv", "Movie (2020).mkv")
+        self.assert_normalizes("Movie.2020.DVD9.mkv", "Movie (2020).mkv")
+        self.assert_normalizes("Movie.2020.H.264.mkv", "Movie (2020).mkv")
+        self.assert_normalizes(
+            "raw.video.1080p.abcd.mkv", "raw video.mkv"
+        )
+
+    def test_title_words_are_not_release_tags(self) -> None:
+        self.assert_normalizes("Silence.2016.mkv", "Silence (2016).mkv")
+        self.assert_normalizes("Japanese.2010.mkv", "Japanese (2010).mkv")
+        self.assert_normalizes(
+            "Example.Collection.2020.mkv", "Example Collection (2020).mkv"
+        )
+        self.assert_normalizes("[ABC].2007.mkv", "[ABC] (2007).mkv")
+        self.assert_normalizes(
+            "[ABC] 2.2009.mkv", "[ABC] 2 (2009).mkv"
+        )
+        self.assert_normalizes(
+            "The.NF.Story.2020.mkv", "The NF Story (2020).mkv"
+        )
+        self.assert_normalizes("[YTS].Movie.2020.mkv", "Movie (2020).mkv")
+
+    def test_external_track_flags_are_preserved(self) -> None:
+        self.assert_normalizes("Movie.en.forced.srt", "Movie.en.forced.srt")
+        self.assert_normalizes("Movie.en.default.srt", "Movie.en.default.srt")
+        self.assert_normalizes("Movie.en.foreign.srt", "Movie.en.foreign.srt")
+        self.assert_normalizes("Movie.en.cc.srt", "Movie.en.cc.srt")
+        self.assert_normalizes(
+            "Movie.en.hi.forced.srt", "Movie.en.sdh.forced.srt"
+        )
+
+    def test_leading_hyphen(self) -> None:
+        self.assert_normalizes("-n.2020.srt", "-n (2020).srt")
+
+    def test_extension_filtering(self) -> None:
+        self.assertIsNone(normalize_filename("notes.txt"))
+        self.assertIsNone(normalize_filename("movie.nfo"))
+        self.assert_normalizes("Movie.2020.MKV", "Movie (2020).MKV")
+
+    def test_empty_stem_is_rejected(self) -> None:
+        with self.assertRaises(InvalidFilenameError):
+            normalize_filename("720p.srt")
+        with self.assertRaises(InvalidFilenameError):
+            normalize_filename("x264.en.srt")
+
+
+class RenamePlanTests(unittest.TestCase):
+    def test_rejects_existing_destination_before_rename(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Movie.2020.x264.srt"
+            destination = root / "Movie (2020).srt"
+            source.write_text("source", encoding="utf-8")
+            destination.write_text("destination", encoding="utf-8")
+
+            plan = build_rename_plan(root)
+
+            self.assertTrue(plan.errors)
+            self.assertEqual(plan.operations, ())
+            self.assertEqual(source.read_text(encoding="utf-8"), "source")
+            self.assertEqual(destination.read_text(encoding="utf-8"), "destination")
+
+    def test_rejects_duplicate_destinations(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = root / "Movie.2020.x264.srt"
+            second = root / "Movie.2020.WEB-DL.srt"
+            first.write_text("first", encoding="utf-8")
+            second.write_text("second", encoding="utf-8")
+
+            plan = build_rename_plan(root)
+
+            self.assertTrue(plan.errors)
+            self.assertEqual(plan.operations, ())
+            self.assertEqual(first.read_text(encoding="utf-8"), "first")
+            self.assertEqual(second.read_text(encoding="utf-8"), "second")
+
+    def test_rejects_case_insensitive_duplicate_destinations(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Movie.2020.en.srt").write_text("first", encoding="utf-8")
+            (root / "movie.2020.en.srt").write_text("second", encoding="utf-8")
+
+            plan = build_rename_plan(root)
+
+            self.assertTrue(plan.errors)
+            self.assertEqual(plan.operations, ())
+
+    def test_rejects_empty_cleaned_stem(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "720p.srt"
+            source.write_text("subtitles", encoding="utf-8")
+
+            plan = build_rename_plan(root)
+
+            self.assertTrue(plan.errors)
+            self.assertEqual(plan.operations, ())
+            self.assertTrue(source.exists())
+            self.assertFalse((root / ".srt").exists())
+
+    def test_ignores_unrelated_files_and_unchanged_names(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "notes.txt").write_text("notes", encoding="utf-8")
+            (root / "Movie (2020).en.srt").write_text("subs", encoding="utf-8")
+
+            plan = build_rename_plan(root)
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(plan.operations, ())
+
+    def test_movie_labels_skip_extras(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            movie = root / "Movie.2020.1080p.mkv"
+            sample = root / "Sample.mkv"
+            featurette = root / "featurette.mkv"
+            for source in (movie, sample, featurette):
+                source.write_bytes(b"")
+
+            calls: list[str] = []
+
+            def labeler(path: Path) -> str:
+                calls.append(path.name)
+                return "1080p 5.1ch"
+
+            plan = build_rename_plan(root, labeler=labeler)
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(calls, [movie.name])
+            self.assertEqual(
+                [operation.destination.name for operation in plan.operations],
+                ["Movie (2020) - 1080p 5.1ch.mkv"],
+            )
+
+    def test_extra_marker_before_technical_suffix_skips_companions(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            feature = root / "Movie.2020.1080p.mkv"
+            feature_subtitle = root / "Movie.2020.1080p.en.srt"
+            sample = root / "Movie.2020.sample.1080p.mkv"
+            sample_subtitle = root / "Movie.2020.sample.1080p.en.srt"
+            trailer = root / "Movie.2020.1080p.trailer.srt"
+            for source in (
+                feature,
+                feature_subtitle,
+                sample,
+                sample_subtitle,
+                trailer,
+            ):
+                source.write_bytes(b"")
+
+            calls: list[str] = []
+
+            def labeler(path: Path) -> str:
+                calls.append(path.name)
+                return "1080p 5.1ch"
+
+            plan = build_rename_plan(root, labeler=labeler)
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(calls, [feature.name])
+            self.assertEqual(
+                [operation.destination.name for operation in plan.operations],
+                [
+                    "Movie (2020).en.srt",
+                    "Movie (2020) - 1080p 5.1ch.mkv",
+                ],
+            )
+            for source in (sample, sample_subtitle, trailer):
+                self.assertTrue(source.exists())
+
+    def test_movie_labels_distinguish_versions(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            labels = {
+                "Movie.2020.1080p.mkv": "1080p 5.1ch",
+                "Movie.2020.2160p.mkv": "2160p 7.1ch",
+            }
+            for name in labels:
+                (root / name).write_bytes(b"")
+
+            plan = build_rename_plan(
+                root,
+                labeler=lambda path: labels[path.name],
+            )
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(
+                [operation.destination.name for operation in plan.operations],
+                [
+                    "Movie (2020) - 1080p 5.1ch.mkv",
+                    "Movie (2020) - 2160p 7.1ch.mkv",
+                ],
+            )
+
+    def test_movie_probe_error_aborts_plan(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Movie.2020.1080p.mkv"
+            source.write_bytes(b"")
+
+            def labeler(path: Path) -> str:
+                raise MediaProbeError(f"cannot probe {path.name}")
+
+            plan = build_rename_plan(root, labeler=labeler)
+
+            self.assertTrue(plan.errors)
+            self.assertEqual(plan.operations, ())
+            self.assertTrue(source.exists())
+
+    def test_tv_mode_omits_technical_labels(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Example.Comedy.S29E04.1080p.mkv").write_bytes(b"")
+
+            plan = build_rename_plan(root, is_tv=True)
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(
+                [operation.destination.name for operation in plan.operations],
+                ["Example Comedy S29E04.mkv"],
+            )
+
+    def test_builds_deterministic_plan(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Z.2020.srt").write_text("z", encoding="utf-8")
+            (root / "A.2020.srt").write_text("a", encoding="utf-8")
+
+            plan = build_rename_plan(root)
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(
+                [operation.source.name for operation in plan.operations],
+                ["A.2020.srt", "Z.2020.srt"],
+            )
+
+
+class RenameExecutionTests(unittest.TestCase):
+    def test_executes_plan(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Movie.2020.srt"
+            destination = root / "Movie (2020).srt"
+            source.write_text("subtitle", encoding="utf-8")
+            plan = RenamePlan(
+                operations=(
+                    RenameOperation(source=source, destination=destination),
+                ),
+                errors=(),
+            )
+
+            completed = execute_rename_plan(plan)
+
+            self.assertEqual(completed, plan.operations)
+            self.assertFalse(source.exists())
+            self.assertEqual(
+                destination.read_text(encoding="utf-8"), "subtitle"
+            )
+
+    def test_refuses_destination_created_after_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Movie.2020.srt"
+            destination = root / "Movie (2020).srt"
+            source.write_text("source", encoding="utf-8")
+            destination.write_text("destination", encoding="utf-8")
+            plan = RenamePlan(
+                operations=(
+                    RenameOperation(source=source, destination=destination),
+                ),
+                errors=(),
+            )
+
+            with self.assertRaises(RenameExecutionError) as context:
+                execute_rename_plan(plan)
+
+            self.assertEqual(context.exception.completed, ())
+            self.assertEqual(source.read_text(encoding="utf-8"), "source")
+            self.assertEqual(
+                destination.read_text(encoding="utf-8"), "destination"
+            )
+
+    def test_reports_completed_operations_after_partial_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first_source = root / "A.2020.srt"
+            first_destination = root / "A (2020).srt"
+            second_source = root / "B.2020.srt"
+            second_destination = root / "B (2020).srt"
+            first_source.write_text("first", encoding="utf-8")
+            plan = RenamePlan(
+                operations=(
+                    RenameOperation(
+                        source=first_source,
+                        destination=first_destination,
+                    ),
+                    RenameOperation(
+                        source=second_source,
+                        destination=second_destination,
+                    ),
+                ),
+                errors=(),
+            )
+
+            with self.assertRaises(RenameExecutionError) as context:
+                execute_rename_plan(plan)
+
+            self.assertEqual(
+                context.exception.completed,
+                (plan.operations[0],),
+            )
+            self.assertFalse(first_source.exists())
+            self.assertTrue(first_destination.exists())
+
+    def test_rejects_plan_with_validation_errors(self) -> None:
+        plan = RenamePlan(operations=(), errors=("invalid plan",))
+
+        with self.assertRaisesRegex(ValueError, "validation errors"):
+            execute_rename_plan(plan)
+
+
+if __name__ == "__main__":
+    unittest.main()

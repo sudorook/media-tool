@@ -1,0 +1,909 @@
+# SPDX-FileCopyrightText: 2026 sudorook <daemon@nullcodon.com>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Unit tests for subtitle discovery, remux planning, and cleanup."""
+
+from __future__ import annotations
+
+import subprocess
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+from media_tool import (
+    EmbedOptions,
+    EmbedPlan,
+    MediaInfo,
+    StreamDisposition,
+    StreamInfo,
+    SubtitleExecutionError,
+    SubtitleSource,
+    build_embed_plan,
+    build_ffmpeg_command,
+    clean_subtitle_text,
+    decode_subtitle_bytes,
+    discover_subtitles,
+    execute_embed_plan,
+    resolve_language,
+)
+from media_tool.subtitles import (
+    PreparedSubtitleSource,
+    _move_to_backup,
+    _unique_backup_directory,
+)
+
+
+def make_stream(
+    index: int,
+    codec_type: str,
+    *,
+    codec_name: str | None = None,
+    default: bool = False,
+) -> StreamInfo:
+    return StreamInfo(
+        index=index,
+        codec_type=codec_type,
+        codec_name=codec_name,
+        disposition=StreamDisposition(default=default),
+    )
+
+
+def video_info(*subtitle_codecs: str) -> MediaInfo:
+    streams = [
+        make_stream(0, "video", codec_name="h264", default=True),
+        make_stream(1, "audio", codec_name="aac", default=True),
+    ]
+    streams.extend(
+        make_stream(index, "subtitle", codec_name=codec)
+        for index, codec in enumerate(subtitle_codecs, start=2)
+    )
+    return MediaInfo(streams=tuple(streams))
+
+
+def subtitle_info(codec: str, count: int = 1) -> MediaInfo:
+    return MediaInfo(
+        streams=tuple(
+            make_stream(index, "subtitle", codec_name=codec)
+            for index in range(count)
+        )
+    )
+
+
+def make_source(
+    path: Path,
+    *,
+    language: str = "en",
+    flags: tuple[str, ...] = (),
+    codec: str = "subrip",
+    count: int = 1,
+    image: bool = False,
+    index_path: Path | None = None,
+) -> SubtitleSource:
+    return SubtitleSource(
+        path=path,
+        index_path=index_path,
+        language=resolve_language(language),
+        flags=flags,
+        codec_name=codec,
+        stream_count=count,
+        is_image=image,
+    )
+
+
+def make_plan(
+    root: Path,
+    sources: tuple[SubtitleSource, ...] = (),
+    *,
+    output: Path | None = None,
+    output_container: str = ".mkv",
+    force: bool = False,
+    no_default: bool = False,
+    existing: int = 0,
+    default_index: int | None = None,
+) -> EmbedPlan:
+    video = output or root / "Movie.mkv"
+    return EmbedPlan(
+        video=video,
+        output=output or video,
+        output_container=output_container,
+        options=EmbedOptions(
+            force=force,
+            no_default=no_default,
+            default_language="eng",
+        ),
+        default_language=resolve_language("eng"),
+        sources=sources,
+        existing_subtitle_count=existing,
+        default_source_index=default_index,
+    )
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_matches_base_and_strict_suffixes_only(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Movie.mkv").write_bytes(b"")
+            expected = (
+                root / "Movie.en.srt",
+                root / "Movie.hi.srt",
+                root / "Movie.en.forced.srt",
+            )
+            ignored = (
+                root / "Movie.2.en.srt",
+                root / "Movie.trailer.en.srt",
+                root / "Movie.sample.srt",
+                root / "Other.en.srt",
+            )
+            for path in (*expected, *ignored):
+                path.write_bytes(b"")
+
+            candidates, warnings = discover_subtitles(
+                root / "Movie.mkv",
+                default_language=resolve_language("eng"),
+            )
+
+            self.assertEqual(
+                [candidate.path.name for candidate in candidates],
+                sorted(path.name for path in expected),
+            )
+            self.assertEqual(warnings, ())
+
+    def test_matches_jellyfin_version_label_base(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie (2020) - 1080p 5.1ch.mkv"
+            video.write_bytes(b"")
+            subtitle = root / "Movie (2020).en.srt"
+            subtitle.write_bytes(b"")
+
+            candidates, _ = discover_subtitles(
+                video,
+                default_language=resolve_language("eng"),
+            )
+
+            self.assertEqual([item.path for item in candidates], [subtitle])
+            self.assertEqual(candidates[0].language.code, "en")
+
+    def test_keeps_complete_regional_and_script_tags(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            video.write_bytes(b"")
+            expected = {
+                "Movie.pt-BR.srt": ("pt-BR", "por"),
+                "Movie.pt-PT.srt": ("pt-PT", "por"),
+                "Movie.es-ES.srt": ("es-ES", "spa"),
+                "Movie.es-419.srt": ("es-419", "spa"),
+                "Movie.cmn-Hant.srt": ("cmn-Hant", "cmn"),
+            }
+            for name in expected:
+                (root / name).write_bytes(b"")
+
+            candidates, warnings = discover_subtitles(
+                video,
+                default_language=resolve_language("eng"),
+            )
+
+            self.assertEqual(warnings, ())
+            parsed = {
+                candidate.path.name: (
+                    candidate.language.code,
+                    candidate.language.alpha_3,
+                )
+                for candidate in candidates
+            }
+            self.assertEqual(parsed, expected)
+
+    def test_searches_subtitle_directories_beside_video(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            video.write_bytes(b"")
+            subs = root / "Subs"
+            subs.mkdir()
+            names = (
+                "SW-eng-sdh-native.srt",
+                "SW-spa-419-full.srt",
+                "SW-zho-cmn-hant-full.srt",
+                "SW-fra-titles.srt",
+                "SW-fra-alien-35mm.srt",
+            )
+            for name in names:
+                (subs / name).write_bytes(b"")
+
+            candidates, warnings = discover_subtitles(
+                video,
+                default_language=resolve_language("eng"),
+            )
+
+            self.assertEqual(warnings, ())
+            parsed = {
+                candidate.path.name: (
+                    candidate.language.code,
+                    candidate.language.alpha_3,
+                    candidate.flags,
+                )
+                for candidate in candidates
+            }
+            self.assertEqual(parsed["SW-eng-sdh-native.srt"], ("en", "eng", ("sdh",)))
+            self.assertEqual(parsed["SW-spa-419-full.srt"], ("es-419", "spa", ()))
+            self.assertEqual(parsed["SW-zho-cmn-hant-full.srt"], ("cmn-Hant", "cmn", ()))
+            self.assertEqual(parsed["SW-fra-titles.srt"], ("fr", "fra", ()))
+            self.assertEqual(parsed["SW-fra-alien-35mm.srt"], ("fr", "fra", ()))
+
+    def test_unknown_language_uses_default_with_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            video.write_bytes(b"")
+            subs = root / "Subtitles"
+            subs.mkdir()
+            (subs / "blahblah.srt").write_bytes(b"")
+
+            candidates, warnings = discover_subtitles(
+                video,
+                default_language=resolve_language("eng"),
+            )
+
+            self.assertEqual(candidates[0].language.code, "en")
+            self.assertIn("could not determine language", warnings[0])
+
+    def test_case_insensitive_extensions_and_vobsub_pair(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            video.write_bytes(b"")
+            subtitle = root / "Movie.en.SRT"
+            subtitle.write_bytes(b"")
+            vobsub = root / "Movie.en.sub"
+            vobsub.write_bytes(b"")
+            index = root / "Movie.en.idx"
+            index.write_bytes(b"")
+
+            candidates, _ = discover_subtitles(
+                video,
+                default_language=resolve_language("eng"),
+            )
+
+            by_name = {candidate.path.name: candidate for candidate in candidates}
+            self.assertTrue(by_name["Movie.en.SRT"].index_path is None)
+            self.assertEqual(by_name["Movie.en.sub"].index_path, index)
+
+    def test_rejects_ambiguous_root_default_states(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Movie.mkv").write_bytes(b"")
+            (root / "Movie.en.2.srt").write_bytes(b"")
+
+            candidates, _ = discover_subtitles(
+                root / "Movie.mkv",
+                default_language=resolve_language("eng"),
+            )
+
+            self.assertEqual(candidates, ())
+
+
+class PlanningTests(unittest.TestCase):
+    def test_no_sources_without_force_is_noop_without_probe(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            video.write_bytes(b"")
+
+            with patch("media_tool.subtitles.probe_media") as probe:
+                plan = build_embed_plan(video)
+
+            probe.assert_not_called()
+            self.assertFalse(plan.errors)
+            self.assertEqual(plan.sources, ())
+            self.assertEqual(plan.output, video)
+
+    def test_probes_srt_and_selects_mov_text_for_mp4(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            video.write_bytes(b"")
+            subtitle = root / "Movie.en.srt"
+            subtitle.write_bytes(b"")
+
+            def fake_probe(path: Path) -> MediaInfo:
+                if Path(path).suffix == ".srt":
+                    return subtitle_info("subrip")
+                return video_info()
+
+            with patch("media_tool.subtitles.probe_media", side_effect=fake_probe):
+                plan = build_embed_plan(
+                    video,
+                    EmbedOptions(container="mp4"),
+                )
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(plan.output.suffix, ".mp4")
+            self.assertEqual(plan.sources[0].codec_name, "subrip")
+            command = build_ffmpeg_command(plan)
+            self.assertIn("-c:s:0", command)
+            self.assertEqual(command[command.index("-c:s:0") + 1], "mov_text")
+
+    def test_image_subtitle_forces_matroska(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mp4"
+            video.write_bytes(b"")
+            subtitle = root / "Movie.en.sup"
+            subtitle.write_bytes(b"")
+
+            def fake_probe(path: Path) -> MediaInfo:
+                if Path(path).suffix == ".sup":
+                    return subtitle_info("hdmv_pgs_subtitle")
+                return video_info()
+
+            with patch("media_tool.subtitles.probe_media", side_effect=fake_probe):
+                plan = build_embed_plan(
+                    video,
+                    EmbedOptions(container="mp4"),
+                )
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(plan.output.suffix, ".mkv")
+            self.assertTrue(plan.sources[0].is_image)
+            self.assertEqual(plan.output_container, ".mkv")
+
+    def test_avi_input_defaults_to_matroska(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.avi"
+            video.write_bytes(b"")
+            (root / "Movie.en.srt").write_bytes(b"")
+
+            with patch(
+                "media_tool.subtitles.probe_media",
+                side_effect=lambda path: (
+                    subtitle_info("subrip")
+                    if Path(path).suffix == ".srt"
+                    else video_info()
+                ),
+            ):
+                plan = build_embed_plan(video)
+
+            self.assertEqual(plan.output.name, "Movie.mkv")
+            command = build_ffmpeg_command(plan)
+            self.assertIn("-fflags", command)
+            self.assertEqual(command[command.index("-fflags") + 1], "+genpts")
+
+    def test_mp4_rejects_incompatible_existing_subtitles(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            video.write_bytes(b"")
+            (root / "Movie.en.srt").write_bytes(b"")
+
+            def fake_probe(path: Path) -> MediaInfo:
+                if Path(path).suffix == ".srt":
+                    return subtitle_info("subrip")
+                return video_info("subrip")
+
+            with patch("media_tool.subtitles.probe_media", side_effect=fake_probe):
+                plan = build_embed_plan(
+                    video,
+                    EmbedOptions(container="mp4"),
+                )
+
+            self.assertTrue(plan.errors)
+            self.assertIn("incompatible with MP4", plan.errors[0])
+
+    def test_existing_output_and_multiple_defaults_are_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            video.write_bytes(b"")
+            (root / "Movie.mp4").write_bytes(b"")
+            (root / "Movie.en.default.srt").write_bytes(b"")
+            (root / "Movie.fr.default.srt").write_bytes(b"")
+
+            def fake_probe(path: Path) -> MediaInfo:
+                if Path(path).suffix == ".srt":
+                    return subtitle_info("subrip")
+                return video_info()
+
+            with patch("media_tool.subtitles.probe_media", side_effect=fake_probe):
+                plan = build_embed_plan(
+                    video,
+                    EmbedOptions(container="mp4"),
+                )
+
+            self.assertTrue(
+                any("output already exists" in error for error in plan.errors)
+            )
+            self.assertTrue(
+                any("multiple subtitles request default" in error for error in plan.errors)
+            )
+
+    def test_invalid_default_language_is_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            video.write_bytes(b"")
+
+            plan = build_embed_plan(
+                video,
+                EmbedOptions(default_language="not-a-language"),
+            )
+
+            self.assertTrue(plan.errors)
+            self.assertIn("unknown default language", plan.errors[0])
+
+
+class CommandTests(unittest.TestCase):
+    def test_basic_mkv_command(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie (2020) - 1080p 2.0ch.mkv"
+            subtitle = root / "Movie (2020).en.srt"
+            source = make_source(subtitle)
+            plan = make_plan(
+                root,
+                (source,),
+                output=video,
+                existing=0,
+                default_index=0,
+            )
+
+            command = build_ffmpeg_command(plan)
+
+            self.assertEqual(
+                command,
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-i",
+                    f"file:{video}",
+                    "-i",
+                    f"file:{subtitle}",
+                    "-map_chapters",
+                    "0",
+                    "-map_metadata",
+                    "0",
+                    "-map",
+                    "0",
+                    "-c:t",
+                    "copy",
+                    "-map",
+                    "1:s",
+                    "-c:v",
+                    "copy",
+                    "-c:a",
+                    "copy",
+                    "-c:s:0",
+                    "copy",
+                    "-metadata:s:s:0",
+                    "language=eng",
+                    "-metadata:s:s:0",
+                    "handler_name=English",
+                    "-disposition:s:0",
+                    "0",
+                    "-disposition:s:0",
+                    "+default",
+                    "-f",
+                    "matroska",
+                    "-y",
+                    f"file:{video}",
+                ],
+            )
+
+    def test_vobsub_pair_maps_from_idx_input(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subtitle = root / "Movie.en.sub"
+            index = root / "Movie.en.idx"
+            source = make_source(
+                subtitle,
+                codec="dvd_subtitle",
+                count=2,
+                image=True,
+                index_path=index,
+            )
+            plan = make_plan(root, (source,), existing=0)
+
+            command = build_ffmpeg_command(plan)
+
+            self.assertEqual(command[5:9], ["-i", f"file:{index}", "-i", f"file:{subtitle}"])
+            self.assertIn("1:s", command)
+            self.assertIn("-c:s:0", command)
+            self.assertIn("-c:s:1", command)
+            self.assertEqual(command[command.index("-c:s:0") + 1], "copy")
+            self.assertIn("language=eng", command)
+
+    def test_force_replaces_existing_subtitles(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            plan = make_plan(
+                root,
+                (),
+                output=video,
+                force=True,
+                existing=2,
+            )
+
+            command = build_ffmpeg_command(plan)
+
+            self.assertIn("0:v", command)
+            self.assertIn("filter_units=remove_types=6|39", command)
+            self.assertIn("0:a?", command)
+            self.assertIn("0:t?", command)
+            self.assertFalse(any(value.startswith("-c:s:") for value in command))
+            self.assertNotIn("-map 0", command)
+
+    def test_default_replaces_existing_default(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subtitle = root / "Movie.en.srt"
+            plan = make_plan(
+                root,
+                (make_source(subtitle),),
+                existing=1,
+                default_index=0,
+            )
+
+            command = build_ffmpeg_command(plan)
+
+            self.assertIn(
+                ["-disposition:s:0", "-default"],
+                [
+                    command[index : index + 2]
+                    for index in range(len(command) - 1)
+                ],
+            )
+            self.assertIn("+default", command)
+            self.assertIn("language=eng", command)
+            self.assertIn("-c:s:1", command)
+
+    def test_nodefault_clears_defaults_without_selecting_new(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = make_source(root / "Movie.en.srt", flags=("default",))
+            plan = make_plan(
+                root,
+                (source,),
+                existing=1,
+                no_default=True,
+                default_index=0,
+            )
+
+            command = build_ffmpeg_command(plan)
+
+            self.assertIn("-default", command)
+            self.assertNotIn("+default", command)
+
+    def test_forced_and_sdh_dispositions(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = make_source(
+                root / "Movie.en.sdh.forced.srt",
+                flags=("forced", "sdh"),
+            )
+            plan = make_plan(root, (source,), default_index=None)
+
+            command = build_ffmpeg_command(plan)
+
+            self.assertIn("+forced+hearing_impaired", command)
+            self.assertIn("handler_name=English SDH Forced", command)
+
+
+class CleanupTests(unittest.TestCase):
+    def test_decodes_utf8_bom_and_legacy_text(self) -> None:
+        self.assertEqual(decode_subtitle_bytes(b"\xef\xbb\xbfHello"), "Hello")
+        encoded = "Café déjà vu".encode("cp1252")
+        self.assertEqual(decode_subtitle_bytes(encoded), "Café déjà vu")
+        cyrillic = (
+            "Привет, как дела? Это длинное предложение на русском языке."
+        ).encode("cp1251")
+        self.assertEqual(decode_subtitle_bytes(cyrillic), cyrillic.decode("cp1251"))
+
+    def test_removes_ads_and_credits_without_touching_dialogue(self) -> None:
+        source = """1
+00:00:01,000 --> 00:00:02,000
+<font color=#FF0000>Sync: Example Syncer</font>
+<font color=#0000FF>Example.Ghost.Story.1987.1080p.BluRay.x264.FINAL.REPACK-RELGROUP</font>
+
+2
+00:00:03,000 --> 00:00:04,000
+<font color=#FF8080>Traducere si adaptare: EXAMPLE TRANSLATOR</font>
+person@example.invalid
+
+3
+00:00:05,000 --> 00:00:06,000
+<font color=#00FF00>Hello there.</font>
+How are you?
+
+4
+00:00:07,000 --> 00:00:08,000
+Subtitles by Example Translator
+
+5
+00:00:09,000 --> 00:00:10,000
+- Synchro. Toujours le même plan.
+Allons-y.
+"""
+        expected = """1
+00:00:05,000 --> 00:00:06,000
+<font color=#00FF00>Hello there.</font>
+How are you?
+
+2
+00:00:09,000 --> 00:00:10,000
+- Synchro. Toujours le même plan.
+Allons-y.
+"""
+        self.assertEqual(clean_subtitle_text(source, ".srt"), expected)
+        self.assertEqual(
+            clean_subtitle_text(expected, ".srt"),
+            expected,
+        )
+
+    def test_mixed_cue_keeps_dialogue(self) -> None:
+        source = """1
+00:00:01,000 --> 00:00:02,000
+Subtitles by Example Translator
+Hello there.
+"""
+        cleaned = clean_subtitle_text(source, ".srt")
+        self.assertNotIn("Subtitles by", cleaned)
+        self.assertIn("Hello there.", cleaned)
+
+    def test_credit_continuation_is_removed(self) -> None:
+        source = """1
+00:00:01,000 --> 00:00:02,000
+Traduction : Example Group
+Paris, Example Name
+"""
+        self.assertEqual(clean_subtitle_text(source, ".srt"), "")
+
+    def test_ass_dialogue_events_are_cleaned(self) -> None:
+        source = """[Script Info]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Subtitles by Example Translator
+Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,Subtitles by Example Translator\\NHello
+Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,Allons-y.
+"""
+        cleaned = clean_subtitle_text(source, ".ass")
+
+        self.assertNotIn("Subtitles by Example Translator\n", cleaned)
+        self.assertIn(",,Hello", cleaned)
+        self.assertIn("Allons-y.", cleaned)
+        self.assertEqual(clean_subtitle_text(cleaned, ".ass"), cleaned)
+
+    def test_vtt_style_and_ads_are_removed(self) -> None:
+        source = """WEBVTT
+
+STYLE
+::cue {
+  color: red;
+}
+
+1
+00:00:01.000 --> 00:00:02.000
+<font color="#00FF00">www.tvsubtitles.net</font>
+
+2
+00:00:03.000 --> 00:00:04.000
+Hello there.
+"""
+        cleaned = clean_subtitle_text(source, ".vtt")
+
+        self.assertNotIn("STYLE", cleaned)
+        self.assertNotIn("tvsubtitles", cleaned)
+        self.assertIn("Hello there.", cleaned)
+        self.assertIn("00:00:03.000 --> 00:00:04.000", cleaned)
+
+
+class ExecutionTests(unittest.TestCase):
+    def test_success_moves_originals_into_backup(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            subtitle = root / "Movie.en.srt"
+            video.write_bytes(b"old video")
+            subtitle.write_text("1\n00:00:01,000 --> 00:00:02,000\nHello\n", encoding="utf-8")
+            source = make_source(subtitle)
+            plan = make_plan(root, (source,), output=video, default_index=0)
+
+            def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+                output = Path(command[-1].removeprefix("file:"))
+                output.write_bytes(b"new video")
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            with patch("media_tool.subtitles.subprocess.run", side_effect=fake_run):
+                result = execute_embed_plan(plan)
+
+            self.assertIsNotNone(result)
+            assert result is not None
+            self.assertEqual(video.read_bytes(), b"new video")
+            self.assertTrue(
+                (result.backup_dir / "Movie.mkv").exists()
+            )
+            self.assertTrue(
+                (result.backup_dir / "Movie.en.srt").exists()
+            )
+            self.assertFalse(subtitle.exists())
+
+    def test_success_removes_empty_subtitle_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            subtitles = root / "Subs"
+            subtitles.mkdir()
+            subtitle = subtitles / "Movie.en.srt"
+            video.write_bytes(b"old video")
+            subtitle.write_text(
+                "1\n00:00:01,000 --> 00:00:02,000\nHello\n",
+                encoding="utf-8",
+            )
+            plan = make_plan(
+                root,
+                (make_source(subtitle),),
+                output=video,
+                default_index=0,
+            )
+
+            def fake_run(
+                command: list[str],
+                **kwargs: object,
+            ) -> subprocess.CompletedProcess:
+                output = Path(command[-1].removeprefix("file:"))
+                output.write_bytes(b"new video")
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            with patch(
+                "media_tool.subtitles.subprocess.run",
+                side_effect=fake_run,
+            ):
+                result = execute_embed_plan(plan)
+
+            assert result is not None
+            self.assertFalse(subtitles.exists())
+            self.assertTrue(
+                (result.backup_dir / "Subs" / "Movie.en.srt").exists()
+            )
+
+    def test_success_keeps_nonempty_subtitle_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            subtitles = root / "Subtitles"
+            subtitles.mkdir()
+            subtitle = subtitles / "Movie.en.srt"
+            note = subtitles / "notes.txt"
+            video.write_bytes(b"old video")
+            subtitle.write_text(
+                "1\n00:00:01,000 --> 00:00:02,000\nHello\n",
+                encoding="utf-8",
+            )
+            note.write_text("keep", encoding="utf-8")
+            plan = make_plan(
+                root,
+                (make_source(subtitle),),
+                output=video,
+                default_index=0,
+            )
+
+            def fake_run(
+                command: list[str],
+                **kwargs: object,
+            ) -> subprocess.CompletedProcess:
+                output = Path(command[-1].removeprefix("file:"))
+                output.write_bytes(b"new video")
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            with patch(
+                "media_tool.subtitles.subprocess.run",
+                side_effect=fake_run,
+            ):
+                result = execute_embed_plan(plan)
+
+            assert result is not None
+            self.assertTrue(subtitles.is_dir())
+            self.assertEqual(note.read_text(encoding="utf-8"), "keep")
+            self.assertFalse(subtitle.exists())
+            self.assertTrue(
+                (result.backup_dir / "Subtitles" / "Movie.en.srt").exists()
+            )
+
+    def test_noop_does_not_run_ffmpeg(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan = make_plan(root, ())
+
+            with patch("media_tool.subtitles.subprocess.run") as run:
+                result = execute_embed_plan(plan)
+
+            self.assertIsNone(result)
+            run.assert_not_called()
+
+    def test_ffmpeg_failure_leaves_originals_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            subtitle = root / "Movie.en.srt"
+            video.write_bytes(b"old")
+            subtitle.write_text("subtitle", encoding="utf-8")
+            plan = make_plan(
+                root,
+                (make_source(subtitle),),
+                output=video,
+            )
+
+            failed = subprocess.CompletedProcess([], 1, "", "boom")
+            with patch("media_tool.subtitles.subprocess.run", return_value=failed):
+                with self.assertRaisesRegex(SubtitleExecutionError, "boom"):
+                    execute_embed_plan(plan)
+
+            self.assertEqual(video.read_bytes(), b"old")
+            self.assertEqual(subtitle.read_text(encoding="utf-8"), "subtitle")
+            self.assertFalse(any(root.glob("backup_*")))
+
+    def test_install_failure_rolls_back_backups(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            subtitles = root / "Subs"
+            subtitles.mkdir()
+            subtitle = subtitles / "Movie.en.srt"
+            video.write_bytes(b"old")
+            subtitle.write_text("subtitle", encoding="utf-8")
+            plan = make_plan(
+                root,
+                (make_source(subtitle),),
+                output=video,
+            )
+
+            def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+                output = Path(command[-1].removeprefix("file:"))
+                output.write_bytes(b"new")
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            with patch("media_tool.subtitles.subprocess.run", side_effect=fake_run):
+                with patch(
+                    "media_tool.subtitles.os.replace",
+                    side_effect=OSError("replace failed"),
+                ):
+                    with self.assertRaisesRegex(
+                        SubtitleExecutionError,
+                        "replace failed",
+                    ):
+                        execute_embed_plan(plan)
+
+            self.assertEqual(video.read_bytes(), b"old")
+            self.assertEqual(subtitle.read_text(encoding="utf-8"), "subtitle")
+            self.assertTrue(subtitles.is_dir())
+            self.assertFalse(any(root.glob("backup_*")))
+
+    def test_move_to_backup_rolls_back_partial_move(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = root / "first"
+            missing = root / "missing"
+            first.write_text("first", encoding="utf-8")
+            backup = root / "backup"
+
+            with self.assertRaises(OSError):
+                _move_to_backup((first, missing), root, backup)
+
+            self.assertEqual(first.read_text(encoding="utf-8"), "first")
+
+    def test_backup_directories_are_unique(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = _unique_backup_directory(root)
+            first.mkdir()
+            second = _unique_backup_directory(root)
+
+            self.assertNotEqual(first, second)
+
+
+if __name__ == "__main__":
+    unittest.main()
