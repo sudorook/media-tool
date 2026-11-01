@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import argparse
 import sys
 from pathlib import Path
 from typing import Sequence
@@ -15,15 +16,40 @@ from .naming import (
     build_rename_plan,
     execute_rename_plan,
 )
+from .probe import format_version_label, probe_media
+
+
+def _movie_version_label(path: Path) -> str:
+    return format_version_label(probe_media(path))
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="vidname-cleanup",
+        description="Normalize media filenames in the current directory.",
+    )
+    parser.add_argument(
+        "--type",
+        dest="media_type",
+        required=True,
+        choices=("movie", "tv"),
+        help="media type; movie adds Jellyfin version labels",
+    )
+    return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    if argv:
-        print("usage: vidname-cleanup", file=sys.stderr)
-        return 2
+    arguments = _parser().parse_args(argv)
+    labeler = (
+        _movie_version_label if arguments.media_type == "movie" else None
+    )
 
     try:
-        plan = build_rename_plan(Path.cwd())
+        plan = build_rename_plan(
+            Path.cwd(),
+            labeler=labeler,
+            is_tv=arguments.media_type == "tv",
+        )
     except OSError as error:
         print(f"error: cannot scan current directory: {error}", file=sys.stderr)
         return 1

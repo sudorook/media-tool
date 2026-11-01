@@ -4,18 +4,33 @@
     version = "0.1.0";
     pyproject = true;
 
-    src = ./.;
+    src = pkgs.lib.fileset.toSource {
+      root = ./.;
+      fileset = pkgs.lib.fileset.unions [
+        ./pyproject.toml
+        ./src
+        ./tests/test_media_tool.py
+        ./tests/test_probe.py
+        ./tests/test_subtitles.py
+        ./tests/test_subtitles_cli.py
+        ./tests/test_vidname_cleanup.py
+      ];
+    };
 
     build-system = [
       pkgs.python3Packages.setuptools
     ];
 
     dependencies = [
+      pkgs.python3Packages.charset-normalizer
       pkgs.python3Packages.pycountry
     ];
 
+    makeWrapperArgs = [
+      "--prefix PATH : ${pkgs.lib.makeBinPath [pkgs.ffmpeg-headless]}"
+    ];
+
     checkPhase = ''
-      export PYTHONPATH="$PWD/src:$PYTHONPATH"
       python -m unittest discover -s tests -p 'test_*.py'
     '';
 
@@ -23,5 +38,5 @@
   };
 in
   pkgs.mkShell {
-    packages = [mediaTool];
+    packages = [mediaTool pkgs.ffmpeg-headless];
   }

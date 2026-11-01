@@ -11,9 +11,11 @@ from dataclasses import dataclass
 from enum import Enum
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 import pycountry
+
+from .probe import MediaProbeError
 
 VIDEO_EXTENSIONS = frozenset(
     {
@@ -61,6 +63,50 @@ SUBTITLE_EXTENSIONS = frozenset(
 
 _SEPARATORS = " ._-"
 _TOKEN_RE = re.compile(r"\[[^\]]*\]|\([^()]*\)|[^\s._\-\[\]()]+")
+_VERSION_SUFFIX_RE = re.compile(
+    r"\s+-\s+\d+[pi](?:\s+\d+(?:\.\d+)*ch)?\s*$",
+    re.IGNORECASE,
+)
+_EXTRA_TAGS = frozenset(
+    {
+        "behindthescenes",
+        "clip",
+        "deleted",
+        "deletedscene",
+        "deletedscenes",
+        "extra",
+        "featurette",
+        "interview",
+        "other",
+        "sample",
+        "scene",
+        "short",
+        "trailer",
+    }
+)
+_EXTRA_TAG_SEQUENCES = frozenset(
+    {"behindthescenes", "deletedscene", "deletedscenes"}
+)
+_LEADING_RELEASE_GROUPS = frozenset(
+    {
+        "btc",
+        "eztv",
+        "ettv",
+        "evo",
+        "fgt",
+        "psa",
+        "qxr",
+        "rarbg",
+        "tgx",
+        "torrentgalaxy",
+        "yify",
+        "yts",
+    }
+)
+_STRUCTURED_PARENTHETICAL_RE = re.compile(
+    r"(?:vol(?:ume)?\.?|part|episode)\s+(?:\d+(?:\.\d+)*|[ivxlcdm]+)",
+    re.IGNORECASE,
+)
 
 _SOURCE_TAGS = frozenset(
     {
@@ -98,6 +144,7 @@ _RESOLUTION_TAGS = frozenset(
 _EDITION_TAGS = frozenset(
     {
         "criterion",
+        "d77",
         "directorscut",
         "extended",
         "extendedcut",
@@ -121,6 +168,7 @@ _RELEASE_TAG_CATEGORIES: dict[str, str] = {
     **{tag: "edition" for tag in _EDITION_TAGS},
 }
 _SIMPLE_FLAGS = frozenset({"cc", "default", "foreign", "forced", "sdh"})
+_IGNORED_SUBTITLE_SUFFIXES = frozenset({"full"})
 _SPECIAL_LANGUAGE_ALIASES: dict[str, tuple[str, str | None, str | None]] = {
     "es-la": ("es", "LA", None),
     "chi(traditional)": ("zh", None, "Hant"),
@@ -261,6 +309,61 @@ def _make_language_tag(
     )
 
 
+def _is_script_tag(value: str) -> bool:
+    return (
+        len(value) == 4
+        and value.isalpha()
+        and pycountry.scripts.get(alpha_4=value.title()) is not None
+    )
+
+
+def _resolve_tag_parts(parts: list[str]) -> LanguageTag | None:
+    if len(parts) not in {2, 3}:
+        return None
+
+    language = _find_language(parts[0])
+    if language is None:
+        return None
+
+    suffix_index = 1
+    if len(parts) == 3:
+        if (
+            len(parts[0]) != 3
+            or getattr(language, "scope", None) != "M"
+        ):
+            return None
+        extension = parts[1]
+        if len(extension) != 3 or not extension.isalpha():
+            return None
+        language = _find_language(extension)
+        if language is None:
+            return None
+        suffix_index = 2
+
+    suffix = parts[suffix_index]
+    if _is_script_tag(suffix):
+        return _make_language_tag(language, script=suffix)
+    if len(suffix) == 3 and suffix.isdecimal():
+        return _make_language_tag(language, region=suffix)
+    if (
+        len(suffix) == 2
+        and suffix.isalpha()
+        and pycountry.countries.get(alpha_2=suffix.upper()) is not None
+    ):
+        return _make_language_tag(language, region=suffix)
+    if (
+        len(parts) == 2
+        and len(parts[0]) == 3
+        and getattr(language, "scope", None) == "M"
+        and len(suffix) == 3
+        and suffix.isalpha()
+    ):
+        extended = _find_language(suffix)
+        if extended is not None:
+            return _make_language_tag(extended)
+    return None
+
+
 def resolve_language(value: str) -> LanguageTag | None:
     """Resolve a language name or code to a canonical filename tag."""
 
@@ -278,15 +381,10 @@ def resolve_language(value: str) -> LanguageTag | None:
         return _make_language_tag(language, region=region, script=script)
 
     normalized = raw.replace("_", "-")
-    base, separator, suffix = normalized.rpartition("-")
-    if separator and len(base) in {2, 3} and suffix.isalpha():
-        language = _find_language(base)
-        if language is not None and len(suffix) == 4:
-            return _make_language_tag(language, script=suffix)
-        if language is not None and len(suffix) == 2:
-            region = suffix.upper()
-            if pycountry.countries.get(alpha_2=region) is not None:
-                return _make_language_tag(language, region=region)
+    if "-" in normalized:
+        language = _resolve_tag_parts(normalized.split("-"))
+        if language is not None:
+            return language
 
     language = _find_language(raw)
     return _make_language_tag(language) if language is not None else None
@@ -324,6 +422,55 @@ def _token_key(value: str) -> str:
     return "".join(character for character in value.casefold() if character.isalnum())
 
 
+def _has_identity_anchor(value: str) -> bool:
+    for token in _tokenize(value):
+        if _is_parenthetical(token) and _is_year_text(
+            _parenthetical_content(token)
+        ):
+            return True
+        if not _is_parenthetical(token) and (
+            _is_year_text(token.text)
+            or _parse_episode(token.text) is not None
+            or _is_decimal_episode(token.text)
+        ):
+            return True
+    return False
+
+
+def _is_extra_media(filename: str) -> bool:
+    tokens = _tokenize(Path(filename).stem)
+    if not tokens:
+        return False
+
+    anchor_index = next(
+        (
+            index
+            for index, token in enumerate(tokens)
+            if not _is_parenthetical(token)
+            and (
+                _is_year_text(token.text)
+                or _parse_episode(token.text) is not None
+                or _is_decimal_episode(token.text)
+            )
+        ),
+        None,
+    )
+    keys = [
+        _token_key(token.text)
+        for token in tokens[(anchor_index + 1) if anchor_index is not None else 0 :]
+    ]
+    if any(key in _EXTRA_TAGS for key in keys):
+        return True
+
+    joined_keys = "".join(keys)
+    return any(sequence in joined_keys for sequence in _EXTRA_TAG_SEQUENCES)
+
+
+def _strip_version_label(stem: str) -> str:
+    match = _VERSION_SUFFIX_RE.search(stem)
+    return stem[: match.start()] if match is not None else stem
+
+
 def _is_bracket(token: _Token) -> bool:
     return token.text.startswith("[") and token.text.endswith("]")
 
@@ -350,14 +497,66 @@ def _is_numeric_title(value: str) -> bool:
     return len(value) <= 3 and value.isdecimal()
 
 
+def _is_structured_title_parenthetical(value: str) -> bool:
+    return _STRUCTURED_PARENTHETICAL_RE.fullmatch(value.strip()) is not None
+
+
 def _parse_episode(value: str) -> tuple[int, int] | None:
     lowered = value.casefold()
     if not lowered.startswith("s"):
         return None
-    season, separator, episode = lowered[1:].partition("e")
-    if not separator or not season.isdecimal() or not episode.isdecimal():
+    season, separator, episode_and_version = lowered[1:].partition("e")
+    if not separator or not season.isdecimal():
+        return None
+    episode, version_separator, version = episode_and_version.partition("v")
+    if not episode.isdecimal():
+        return None
+    if version_separator and (not version or not version.isdecimal()):
         return None
     return int(season), int(episode)
+
+
+def _is_decimal_episode(value: str) -> bool:
+    prefix, separator, number = value.partition(" ")
+    return (
+        bool(separator)
+        and _token_key(prefix) in {"ep", "episode"}
+        and re.fullmatch(r"\d+\.\d+", number) is not None
+    )
+
+
+def _merge_decimal_episodes(tokens: tuple[_Token, ...]) -> tuple[_Token, ...]:
+    merged: list[_Token] = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if (
+            _token_key(token.text) in {"ep", "episode"}
+            and index + 2 < len(tokens)
+        ):
+            number = tokens[index + 1]
+            fraction = tokens[index + 2]
+            if (
+                number.text.isdecimal()
+                and fraction.text.isdecimal()
+                and fraction.gap_before == "."
+            ):
+                merged.append(
+                    _Token(
+                        text=f"{token.text} {number.text}.{fraction.text}",
+                        start=token.start,
+                        gap_before=token.gap_before,
+                    )
+                )
+                index += 3
+                continue
+        merged.append(token)
+        index += 1
+    return tuple(merged)
+
+
+def _is_release_revision(token: _Token) -> bool:
+    return re.fullmatch(r"v\d+", token.text, re.IGNORECASE) is not None
 
 
 def _release_tag_at(tokens: tuple[_Token, ...], index: int) -> _ReleaseTag | None:
@@ -370,10 +569,6 @@ def _release_tag_at(tokens: tuple[_Token, ...], index: int) -> _ReleaseTag | Non
         if category is not None:
             return _ReleaseTag(category=category, key=key)
     return None
-
-
-def _is_single_release_tag(token: _Token) -> bool:
-    return _token_key(token.text) in _RELEASE_TAG_CATEGORIES
 
 
 def _find_language_suffix(value: str) -> tuple[str, LanguageTag] | None:
@@ -405,7 +600,10 @@ def _strip_trailing_simple_flags(value: str) -> str:
 
 
 def _prefix_has_language(value: str) -> bool:
-    return _find_language_suffix(_strip_trailing_simple_flags(value)) is not None
+    return (
+        _find_language_suffix_relaxed(_strip_trailing_simple_flags(value))
+        is not None
+    )
 
 
 def _split_metadata_suffix(
@@ -425,6 +623,9 @@ def _split_metadata_suffix(
                 flags.append(key)
                 end -= 1
                 continue
+            if key in _IGNORED_SUBTITLE_SUFFIXES and end > 1:
+                end -= 1
+                continue
             if key == "hi":
                 prefix = stem[: token.start].rstrip(_SEPARATORS)
                 if _prefix_has_language(prefix):
@@ -436,7 +637,7 @@ def _split_metadata_suffix(
     title_and_language = (
         stem[: tokens[end].start].rstrip(_SEPARATORS) if end < len(tokens) else stem
     )
-    parsed_language = _find_language_suffix(title_and_language)
+    parsed_language = _find_language_suffix_relaxed(title_and_language)
     if parsed_language is None:
         title = title_and_language
         language = None
@@ -454,28 +655,11 @@ def parse_subtitle_metadata(stem: str) -> MediaMetadata:
     return MediaMetadata(title=title, language=language, flags=flags)
 
 
-def _token_is_titlelike(token: _Token) -> bool:
-    if _is_bracket(token):
-        return False
-    if _is_parenthetical(token):
-        content = _parenthetical_content(token)
-        if _is_year_text(content):
-            return False
-        if _is_single_release_tag(token):
-            return False
-        return True
-    if _is_year_text(token.text):
-        return False
-    if _parse_episode(token.text) is not None:
-        return False
-    return True
-
-
 def _drop_leading_release_groups(tokens: tuple[_Token, ...]) -> set[int]:
     dropped: set[int] = set()
     index = 0
     while index < len(tokens) and _is_bracket(tokens[index]):
-        if not any(_token_is_titlelike(token) for token in tokens[index + 1 :]):
+        if _token_key(tokens[index].text) not in _LEADING_RELEASE_GROUPS:
             break
         dropped.add(index)
         index += 1
@@ -484,6 +668,8 @@ def _drop_leading_release_groups(tokens: tuple[_Token, ...]) -> set[int]:
 
 def _release_cut(tokens: tuple[_Token, ...], anchor_end: int) -> int:
     for index in range(anchor_end, len(tokens)):
+        if anchor_end and _is_release_revision(tokens[index]):
+            return index
         tag = _release_tag_at(tokens, index)
         if tag is None:
             continue
@@ -500,10 +686,10 @@ def _render_gap(gap: str) -> str:
     return " "
 
 
-def cleanup_title(value: str) -> str:
+def cleanup_title(value: str, *, is_tv: bool = False) -> str:
     """Normalize release metadata while preserving legitimate title text."""
 
-    tokens = _tokenize(value)
+    tokens = _merge_decimal_episodes(_tokenize(value))
     if not tokens:
         return ""
 
@@ -529,7 +715,10 @@ def cleanup_title(value: str) -> str:
             index
             for index, token in enumerate(tokens)
             if not _is_parenthetical(token)
-            and _parse_episode(token.text) is not None
+            and (
+                _parse_episode(token.text) is not None
+                or _is_decimal_episode(token.text)
+            )
         ),
         None,
     )
@@ -551,6 +740,31 @@ def cleanup_title(value: str) -> str:
 
     kept = tokens[: _release_cut(tokens, anchor_end)]
     dropped = _drop_leading_release_groups(kept)
+    seasonless_episode_index: int | None = None
+    if is_tv and episode_index is None:
+        for candidate_index in range(len(kept) - 1, -1, -1):
+            if candidate_index in dropped:
+                continue
+            candidate = kept[candidate_index]
+            if _is_parenthetical(candidate):
+                content = _parenthetical_content(candidate)
+                if not (
+                    _is_year_text(content)
+                    or _is_numeric_title(content)
+                    or _is_structured_title_parenthetical(content)
+                ):
+                    continue
+            if (
+                not _is_bracket(candidate)
+                and not _is_parenthetical(candidate)
+                and re.fullmatch(r"\d{1,3}", candidate.text) is not None
+                and any(
+                    index not in dropped
+                    for index in range(candidate_index)
+                )
+            ):
+                seasonless_episode_index = candidate_index
+            break
     rendered: list[tuple[int, str]] = []
 
     for index, token in enumerate(kept):
@@ -562,13 +776,19 @@ def cleanup_title(value: str) -> str:
             text = token.text
         elif _is_parenthetical(token):
             content = _parenthetical_content(token)
-            if not _is_year_text(content) and not _is_numeric_title(content):
+            if not (
+                _is_year_text(content)
+                or _is_numeric_title(content)
+                or _is_structured_title_parenthetical(content)
+            ):
                 continue
             text = token.text
         elif index == year_format_index:
             text = f"({token.text})"
         elif (episode := _parse_episode(token.text)) is not None:
             text = f"S{episode[0]:02d}E{episode[1]:02d}"
+        elif index == seasonless_episode_index:
+            text = f"S01E{int(token.text):02d}"
         else:
             text = token.text
         rendered.append((index, text))
@@ -589,16 +809,77 @@ def cleanup_title(value: str) -> str:
     return result.strip()
 
 
-def normalize_filename(filename: str) -> str | None:
+def _strip_trailing_release_metadata(value: str) -> str:
+    tokens = _tokenize(value)
+    end = len(tokens)
+    while end:
+        matched = False
+        for length in range(1, min(3, end) + 1):
+            start = end - length
+            key = "".join(
+                _token_key(token.text) for token in tokens[start:end]
+            )
+            if key in _RELEASE_TAG_CATEGORIES:
+                end = start
+                matched = True
+                break
+        if matched:
+            continue
+        if _is_release_revision(tokens[end - 1]):
+            end -= 1
+            continue
+        break
+
+    if end == len(tokens):
+        return value
+    if end == 0:
+        return ""
+    return value[: tokens[end].start].rstrip(_SEPARATORS)
+
+
+def _find_language_suffix_relaxed(
+    value: str,
+) -> tuple[str, LanguageTag] | None:
+    """Find a language suffix before or after removable release metadata."""
+
+    parsed = _find_language_suffix(value)
+    if parsed is not None:
+        return parsed
+
+    trimmed = _strip_trailing_release_metadata(value)
+    if trimmed != value:
+        parsed = _find_language_suffix(trimmed)
+        if parsed is not None:
+            return parsed
+
+    cleaned = cleanup_title(value)
+    if cleaned == value:
+        return None
+    return _find_language_suffix(cleaned)
+
+
+def normalize_filename(
+    filename: str,
+    *,
+    version_label: str | None = None,
+    is_tv: bool = False,
+) -> str | None:
     """Return a normalized filename or ``None`` for unsupported media."""
 
     kind = classify_media(filename)
     if kind is None:
         return None
 
+    if version_label is not None:
+        version_label = version_label.strip()
+        if not version_label:
+            raise ValueError("version label must not be empty")
+
     path = Path(filename)
     suffix = path.suffix
     stem = path.stem
+    if kind is MediaKind.VIDEO and version_label is not None:
+        stem = _strip_version_label(stem)
 
     if kind is MediaKind.SUBTITLE:
         metadata = parse_subtitle_metadata(stem)
@@ -606,16 +887,23 @@ def normalize_filename(filename: str) -> str | None:
         title, language, _ = _split_metadata_suffix(stem, parse_flags=False)
         metadata = MediaMetadata(title=title, language=language)
     else:
-        metadata = MediaMetadata(title=stem, language=None)
+        title, language, _ = _split_metadata_suffix(stem, parse_flags=False)
+        if language is not None and _has_identity_anchor(title):
+            metadata = MediaMetadata(title=title, language=None)
+        else:
+            metadata = MediaMetadata(title=stem, language=None)
 
     if metadata.title:
-        title = cleanup_title(metadata.title)
+        title = cleanup_title(metadata.title, is_tv=is_tv)
         if not title:
             raise InvalidFilenameError(
                 f"{filename!r} has no usable title after cleanup"
             )
     else:
         title = ""
+
+    if title and version_label is not None and kind is MediaKind.VIDEO:
+        title = f"{title} - {version_label}"
 
     parts: list[str] = []
     if title:
@@ -630,7 +918,12 @@ def normalize_filename(filename: str) -> str | None:
     return f"{'.'.join(parts)}{suffix}"
 
 
-def build_rename_plan(directory: Path) -> RenamePlan:
+def build_rename_plan(
+    directory: Path,
+    *,
+    labeler: Callable[[Path], str] | None = None,
+    is_tv: bool = False,
+) -> RenamePlan:
     """Validate all current-directory renames before anything is moved."""
 
     candidates: list[RenameOperation] = []
@@ -640,9 +933,25 @@ def build_rename_plan(directory: Path) -> RenamePlan:
     for source in sorted(directory.iterdir(), key=lambda path: path.name):
         if not source.is_file() or source.name.startswith("."):
             continue
+
+        kind = classify_media(source.name)
+        if kind is None:
+            continue
+        if _is_extra_media(source.name):
+            continue
+
         try:
-            destination_name = normalize_filename(source.name)
-        except InvalidFilenameError as error:
+            version_label = (
+                labeler(source)
+                if kind is MediaKind.VIDEO and labeler is not None
+                else None
+            )
+            destination_name = normalize_filename(
+                source.name,
+                version_label=version_label,
+                is_tv=is_tv,
+            )
+        except (InvalidFilenameError, MediaProbeError) as error:
             errors.append(str(error))
             continue
         if destination_name is None or destination_name == source.name:

@@ -1,0 +1,318 @@
+# SPDX-FileCopyrightText: 2026 sudorook <daemon@nullcodon.com>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Typed FFprobe access and Jellyfin movie-version label formatting."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+_PROBE_ENTRIES = (
+    "stream=index,codec_type,codec_name,width,height,field_order,"
+    "channels,channel_layout:stream_disposition=default,attached_pic"
+)
+_INTERLACED_FIELD_ORDERS = frozenset(
+    {"bb", "bt", "bottom_first", "tb", "top_first", "tt"}
+)
+_CHANNEL_LAYOUT_ALIASES = {
+    "mono": "1.0",
+    "quad": "4.0",
+    "stereo": "2.0",
+}
+_CHANNELS_BY_COUNT = {
+    1: "1.0",
+    2: "2.0",
+    3: "3.0",
+    4: "4.0",
+    5: "5.0",
+    6: "5.1",
+    7: "6.1",
+    8: "7.1",
+}
+_RESOLUTION_TOLERANCE = 1.10
+_RESOLUTION_DIMENSION_TOLERANCE = 0.02
+_PROBE_TIMEOUT_SECONDS = 30
+_RESOLUTION_CLASSES = (
+    (426, 240, "240p"),
+    (512, 288, "288p"),
+    (640, 360, "360p"),
+    (854, 480, "480p"),
+    (1024, 576, "576p"),
+    (1280, 720, "720p"),
+    (1920, 1080, "1080p"),
+    (2560, 1440, "1440p"),
+    (3840, 2160, "2160p"),
+    (7680, 4320, "4320p"),
+)
+
+
+class MediaProbeError(RuntimeError):
+    """Raised when media information cannot be probed or interpreted."""
+
+
+@dataclass(frozen=True)
+class StreamDisposition:
+    """Relevant FFprobe disposition flags for stream selection."""
+
+    default: bool = False
+    attached_pic: bool = False
+
+
+@dataclass(frozen=True)
+class StreamInfo:
+    """A typed subset of one FFprobe stream."""
+
+    index: int
+    codec_type: str
+    codec_name: str | None = None
+    width: int | None = None
+    height: int | None = None
+    field_order: str | None = None
+    channels: int | None = None
+    channel_layout: str | None = None
+    disposition: StreamDisposition = StreamDisposition()
+
+
+@dataclass(frozen=True)
+class MediaInfo:
+    """Typed information returned by one FFprobe invocation."""
+
+    streams: tuple[StreamInfo, ...]
+
+
+def _optional_int(value: object, field: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    raise MediaProbeError(f"FFprobe returned invalid {field!r}: {value!r}")
+
+
+def _optional_str(value: object, field: str) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    raise MediaProbeError(f"FFprobe returned invalid {field!r}: {value!r}")
+
+
+def _disposition_flag(
+    value: object,
+    field: str,
+    position: int,
+) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    raise MediaProbeError(
+        f"FFprobe stream {position} has invalid disposition {field!r}: "
+        f"{value!r}"
+    )
+
+
+def _parse_stream(raw: Any, position: int) -> StreamInfo:
+    if not isinstance(raw, dict):
+        raise MediaProbeError(f"FFprobe stream {position} is not an object")
+
+    index = _optional_int(raw.get("index"), "index")
+    codec_type = _optional_str(raw.get("codec_type"), "codec_type")
+    if index is None or codec_type is None:
+        raise MediaProbeError(
+            f"FFprobe stream {position} is missing index or codec_type"
+        )
+
+    disposition_raw = raw.get("disposition")
+    if disposition_raw is None:
+        disposition_raw = {}
+    if not isinstance(disposition_raw, dict):
+        raise MediaProbeError(
+            f"FFprobe stream {position} has invalid disposition"
+        )
+
+    return StreamInfo(
+        index=index,
+        codec_type=codec_type,
+        codec_name=_optional_str(raw.get("codec_name"), "codec_name"),
+        width=_optional_int(raw.get("width"), "width"),
+        height=_optional_int(raw.get("height"), "height"),
+        field_order=_optional_str(raw.get("field_order"), "field_order"),
+        channels=_optional_int(raw.get("channels"), "channels"),
+        channel_layout=_optional_str(
+            raw.get("channel_layout"), "channel_layout"
+        ),
+        disposition=StreamDisposition(
+            default=_disposition_flag(
+                disposition_raw.get("default"),
+                "default",
+                position,
+            ),
+            attached_pic=_disposition_flag(
+                disposition_raw.get("attached_pic"),
+                "attached_pic",
+                position,
+            ),
+        ),
+    )
+
+
+def probe_media(path: str | Path) -> MediaInfo:
+    """Run FFprobe and return typed stream information for ``path``."""
+
+    source = Path(path)
+    try:
+        resolved_path = source.resolve()
+    except (OSError, RuntimeError) as error:
+        raise MediaProbeError(
+            f"cannot resolve media path {source.name!r}: {error}"
+        ) from error
+
+    command = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        _PROBE_ENTRIES,
+        "-of",
+        "json",
+        str(resolved_path),
+    ]
+    try:
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            timeout=_PROBE_TIMEOUT_SECONDS,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise MediaProbeError(
+            f"ffprobe timed out for {source.name!r}"
+        ) from error
+    except FileNotFoundError as error:
+        raise MediaProbeError("ffprobe executable not found") from error
+    except OSError as error:
+        raise MediaProbeError(f"cannot execute ffprobe: {error}") from error
+
+    if completed.returncode != 0:
+        detail = completed.stderr.strip() or "unknown FFprobe error"
+        raise MediaProbeError(f"ffprobe failed for {source.name!r}: {detail}")
+
+    try:
+        payload = json.loads(completed.stdout)
+    except json.JSONDecodeError as error:
+        raise MediaProbeError(
+            f"ffprobe returned invalid JSON for {source.name!r}"
+        ) from error
+
+    if not isinstance(payload, dict):
+        raise MediaProbeError("ffprobe JSON payload is not an object")
+    streams_raw = payload.get("streams")
+    if not isinstance(streams_raw, list):
+        raise MediaProbeError("ffprobe JSON payload has no stream list")
+
+    streams = tuple(
+        _parse_stream(stream, position)
+        for position, stream in enumerate(streams_raw)
+    )
+    return MediaInfo(streams=streams)
+
+
+def _default_or_first(streams: list[StreamInfo]) -> StreamInfo | None:
+    for stream in streams:
+        if stream.disposition.default:
+            return stream
+    return streams[0] if streams else None
+
+
+def _primary_video(info: MediaInfo) -> StreamInfo | None:
+    videos = [
+        stream
+        for stream in info.streams
+        if stream.codec_type.casefold() == "video"
+        and not stream.disposition.attached_pic
+    ]
+    return _default_or_first(videos)
+
+
+def _default_audio(info: MediaInfo) -> StreamInfo | None:
+    audios = [
+        stream
+        for stream in info.streams
+        if stream.codec_type.casefold() == "audio"
+    ]
+    return _default_or_first(audios)
+
+
+def _format_channels(stream: StreamInfo) -> str | None:
+    layout = (stream.channel_layout or "").casefold().strip()
+    base_layout = layout.split("(", 1)[0].strip()
+    if base_layout in _CHANNEL_LAYOUT_ALIASES:
+        return f"{_CHANNEL_LAYOUT_ALIASES[base_layout]}ch"
+
+    parts = base_layout.split(".")
+    if len(parts) >= 2 and all(part.isdecimal() for part in parts):
+        return f"{'.'.join(parts)}ch"
+
+    channels = _CHANNELS_BY_COUNT.get(stream.channels or 0)
+    return f"{channels}ch" if channels is not None else None
+
+
+def _matches_reference_dimension(value: int, reference: int) -> bool:
+    return abs(value - reference) <= reference * _RESOLUTION_DIMENSION_TOLERANCE
+
+
+def _format_resolution(stream: StreamInfo) -> str:
+    if stream.width is None or stream.width <= 0:
+        raise MediaProbeError("primary video stream has no usable width")
+    if stream.height is None or stream.height <= 0:
+        raise MediaProbeError("primary video stream has no usable height")
+
+    for _, height, label in _RESOLUTION_CLASSES:
+        if _matches_reference_dimension(stream.height, height):
+            return label
+    for width, _, label in _RESOLUTION_CLASSES:
+        if _matches_reference_dimension(stream.width, width):
+            return label
+
+    for width, height, label in _RESOLUTION_CLASSES:
+        if (
+            stream.width <= width * _RESOLUTION_TOLERANCE
+            and stream.height <= height * _RESOLUTION_TOLERANCE
+        ):
+            return label
+    return _RESOLUTION_CLASSES[-1][2]
+
+
+def format_version_label(info: MediaInfo) -> str:
+    """Build a Jellyfin movie-version label such as ``1080p 5.1ch``."""
+
+    video = _primary_video(info)
+    if video is None:
+        raise MediaProbeError("no primary video stream found")
+
+    field_order = (video.field_order or "").casefold()
+    scan = "i" if field_order in _INTERLACED_FIELD_ORDERS else "p"
+    resolution = _format_resolution(video)[:-1] + scan
+
+    audio = _default_audio(info)
+    channels = _format_channels(audio) if audio is not None else None
+    return f"{resolution} {channels}" if channels else resolution
+
+
+__all__ = [
+    "MediaInfo",
+    "MediaProbeError",
+    "StreamDisposition",
+    "StreamInfo",
+    "format_version_label",
+    "probe_media",
+]
