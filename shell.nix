@@ -10,6 +10,8 @@
         ./pyproject.toml
         ./src
         ./tests/test_media_tool.py
+        ./tests/test_metadata.py
+        ./tests/test_metadata_cli.py
         ./tests/test_probe.py
         ./tests/test_subtitles.py
         ./tests/test_subtitles_cli.py
@@ -27,7 +29,9 @@
     ];
 
     makeWrapperArgs = [
-      "--prefix PATH : ${pkgs.lib.makeBinPath [pkgs.ffmpeg-headless]}"
+      "--prefix PATH : ${
+        pkgs.lib.makeBinPath [pkgs.ffmpeg-headless pkgs.imagemagick]
+      }"
     ];
 
     checkPhase = ''
@@ -38,5 +42,5 @@
   };
 in
   pkgs.mkShell {
-    packages = [mediaTool pkgs.ffmpeg-headless];
+    packages = [mediaTool pkgs.ffmpeg-headless pkgs.imagemagick];
   }

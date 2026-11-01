@@ -1,0 +1,655 @@
+# SPDX-FileCopyrightText: 2026 sudorook <daemon@nullcodon.com>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Unit tests for metadata-stripping planning and execution."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from media_tool.metadata import (
+    MetadataError,
+    MetadataExecutionError,
+    StripOptions,
+    StripPlan,
+    StripResult,
+    _image_executable,
+    _install_output,
+    _run_command,
+    _temporary_output_path,
+    _unique_backup_path,
+    build_image_strip_command,
+    build_strip_ffmpeg_command,
+    build_strip_plan,
+    clean_track_title,
+    execute_strip_plan,
+)
+from media_tool.probe import (
+    MediaInfo,
+    MediaProbeError,
+    StreamDisposition,
+    StreamInfo,
+)
+
+
+def make_stream(
+    index: int,
+    codec_type: str,
+    *,
+    codec_name: str | None = None,
+    language: str | None = None,
+    title: str | None = None,
+    default: bool = False,
+    attached_pic: bool = False,
+) -> StreamInfo:
+    return StreamInfo(
+        index=index,
+        codec_type=codec_type,
+        codec_name=codec_name,
+        language=language,
+        title=title,
+        disposition=StreamDisposition(
+            default=default,
+            attached_pic=attached_pic,
+        ),
+    )
+
+
+def make_plan(
+    source: Path,
+    *,
+    kind: str = "video",
+    output_format: str = "matroska",
+    streams: tuple[StreamInfo, ...] = (),
+    keep: bool = False,
+) -> StripPlan:
+    return StripPlan(
+        source=source,
+        kind=kind,
+        output_format=output_format,
+        streams=streams,
+        options=StripOptions(keep=keep),
+    )
+
+
+class PlanTests(unittest.TestCase):
+    def test_builds_video_plan_with_probe_limits(self) -> None:
+        info = MediaInfo(
+            streams=(make_stream(0, "video", codec_name="h264"),),
+            format_name="matroska,webm",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "Movie.mkv")
+            source.touch()
+            with patch(
+                "media_tool.metadata.probe_media",
+                return_value=info,
+            ) as probe:
+                plan = build_strip_plan(source)
+
+        self.assertEqual(plan.source, source.resolve())
+        self.assertEqual(plan.kind, "video")
+        self.assertEqual(plan.output_format, "matroska")
+        self.assertEqual(plan.streams, info.streams)
+        self.assertFalse(plan.options.keep)
+        probe.assert_called_once_with(
+            source.resolve(),
+            probe_size="1G",
+            analyze_duration="1G",
+        )
+
+    def test_selects_output_format_from_suffix_and_format_name(self) -> None:
+        cases = (
+            ("movie.mkv", "matroska,webm", "video", "matroska"),
+            ("movie.webm", "matroska,webm", "video", "webm"),
+            ("movie.mp4", "mov,mp4,m4a,3gp,3g2,mj2", "video", "mp4"),
+            ("movie.m4v", "mov,mp4,m4a,3gp,3g2,mj2", "video", "mp4"),
+            ("movie.avi", "avi", "video", "avi"),
+            ("poster.jpg", "image2", "image", "image"),
+            ("poster.JPEG", "image2", "image", "image"),
+        )
+        for name, format_name, kind, output_format in cases:
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory() as directory:
+                    source = Path(directory, name)
+                    source.touch()
+                    with patch(
+                        "media_tool.metadata.probe_media",
+                        return_value=MediaInfo(
+                            streams=(),
+                            format_name=format_name,
+                        ),
+                    ):
+                        plan = build_strip_plan(
+                            source,
+                            StripOptions(keep=True),
+                        )
+                self.assertEqual(plan.kind, kind)
+                self.assertEqual(plan.output_format, output_format)
+                self.assertTrue(plan.options.keep)
+
+    def test_rejects_missing_unsupported_and_unprobeable_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.assertRaisesRegex(MetadataError, "does not exist"):
+                build_strip_plan(root / "missing.mkv")
+
+            source = root / "movie.xyz"
+            source.touch()
+            with patch(
+                "media_tool.metadata.probe_media",
+                return_value=MediaInfo(
+                    streams=(),
+                    format_name="unknown",
+                ),
+            ):
+                with self.assertRaisesRegex(MetadataError, "unsupported"):
+                    build_strip_plan(source)
+
+            with patch(
+                "media_tool.metadata.probe_media",
+                side_effect=MediaProbeError("bad probe"),
+            ):
+                with self.assertRaisesRegex(MetadataError, "bad probe"):
+                    build_strip_plan(source)
+
+
+class TitleTests(unittest.TestCase):
+    def test_removes_static_encoder_branding(self) -> None:
+        source = Path("Movie.2020.mkv")
+        cases = (
+            ("Main [Kametsu] Audio", "Main Audio"),
+            ("Movie [Judas] x264 release", "Movie"),
+            ("ISO Media file produced by Google Inc.", ""),
+            ("Watch [FFF] here", "Watch here"),
+            ("Sujaidr style", "Sujaidr style"),
+            ("sujaidr release", ""),
+        )
+        for title, expected in cases:
+            with self.subTest(title=title):
+                self.assertEqual(clean_track_title(title, source), expected)
+
+    def test_removes_titles_derived_from_the_source_filename(self) -> None:
+        source = Path("Movie.2020.mkv")
+        cases = (
+            ("Movie.2020.1080p.BRRip.x264", ".x264"),
+            ("Movie.2020 - YIFY", ""),
+            ("Movie.2020.GROUP-SARTRE", ""),
+            ("Movie.2020.GROUP-WiNTeaM", ""),
+            ("movie.2020.anything", "movie.2020.anything"),
+        )
+        for title, expected in cases:
+            with self.subTest(title=title):
+                self.assertEqual(clean_track_title(title, source), expected)
+
+    def test_preserves_unrelated_titles_and_escapes_filename(self) -> None:
+        source = Path("Movie [2020]+(Final).mkv")
+        self.assertEqual(
+            clean_track_title("English dialogue", source),
+            "English dialogue",
+        )
+        self.assertEqual(
+            clean_track_title("Main Feature", source),
+            "Main Feature",
+        )
+
+
+class CommandTests(unittest.TestCase):
+    def test_builds_shell_free_ffmpeg_command(self) -> None:
+        source = Path("/media/Movie.2020.mkv")
+        streams = (
+            make_stream(
+                0,
+                "video",
+                codec_name="h264",
+                language="eng",
+                title="Movie.2020.BRRip",
+            ),
+            make_stream(
+                1,
+                "video",
+                codec_name="mjpeg",
+                title="Poster",
+                attached_pic=True,
+            ),
+            make_stream(2, "audio", language="jpn", title="Main [Kametsu]"),
+            make_stream(3, "subtitle", language="eng", title="Signs"),
+            make_stream(4, "data", title="Menu"),
+            make_stream(5, "audio", title="Commentary"),
+        )
+        plan = make_plan(source, streams=streams)
+        output = Path("/media/.Movie.tmp.mkv")
+
+        command = build_strip_ffmpeg_command(plan, output=output)
+
+        self.assertEqual(
+            command,
+            [
+                "ffmpeg",
+                "-probesize",
+                "1G",
+                "-analyzeduration",
+                "1G",
+                "-v",
+                "error",
+                "-i",
+                "file:/media/Movie.2020.mkv",
+                "-map_metadata",
+                "-1",
+                "-map_chapters",
+                "0",
+                "-map",
+                "0",
+                "-c",
+                "copy",
+                "-metadata:s:v:0",
+                "language=eng",
+                "-metadata:s:v:0",
+                "title=",
+                "-metadata:s:v:0",
+                "handler_name=",
+                "-metadata:s:a:0",
+                "language=jpn",
+                "-metadata:s:a:0",
+                "title=Main",
+                "-metadata:s:a:0",
+                "handler_name=Main",
+                "-metadata:s:s:0",
+                "language=eng",
+                "-metadata:s:s:0",
+                "title=Signs",
+                "-metadata:s:s:0",
+                "handler_name=Signs",
+                "-metadata:s:a:1",
+                "title=Commentary",
+                "-metadata:s:a:1",
+                "handler_name=Commentary",
+                "-f",
+                "matroska",
+                "-y",
+                "file:/media/.Movie.tmp.mkv",
+            ],
+        )
+        self.assertNotIn("shell", command)
+
+    def test_uses_source_as_default_destination(self) -> None:
+        source = Path("/media/Movie.2020.mp4")
+        plan = make_plan(source, output_format="mp4")
+
+        command = build_strip_ffmpeg_command(plan)
+
+        self.assertEqual(command[-2:], ["-y", "file:/media/Movie.2020.mp4"])
+        self.assertEqual(command[command.index("-f") + 1], "mp4")
+
+    def test_rejects_wrong_kind_for_command_builders(self) -> None:
+        source = Path("/media/file")
+        with self.assertRaisesRegex(ValueError, "non-video"):
+            build_strip_ffmpeg_command(make_plan(source, kind="image"))
+        with self.assertRaisesRegex(ValueError, "non-image"):
+            build_image_strip_command(
+                make_plan(source),
+                "magick",
+                output=Path("/media/out.jpg"),
+            )
+
+    def test_builds_image_command(self) -> None:
+        plan = make_plan(
+            Path("/media/poster.jpg"),
+            kind="image",
+            output_format="image",
+        )
+
+        self.assertEqual(
+            build_image_strip_command(
+                plan,
+                "/bin/magick",
+                output=Path("/media/.poster.tmp.jpg"),
+            ),
+            [
+                "/bin/magick",
+                "/media/poster.jpg",
+                "-strip",
+                "/media/.poster.tmp.jpg",
+            ],
+        )
+
+
+class CommandExecutionTests(unittest.TestCase):
+    def test_run_command_returns_success(self) -> None:
+        completed = subprocess.CompletedProcess([], 0, stdout="ok", stderr="")
+        with patch(
+            "media_tool.metadata.subprocess.run",
+            return_value=completed,
+        ) as run:
+            result = _run_command(["tool", "arg"], display_path=Path("a.mkv"))
+
+        self.assertIs(result, completed)
+        self.assertNotIn("shell", run.call_args.kwargs)
+
+    def test_run_command_wraps_process_failures(self) -> None:
+        with patch(
+            "media_tool.metadata.subprocess.run",
+            side_effect=FileNotFoundError,
+        ):
+            with self.assertRaisesRegex(
+                MetadataExecutionError,
+                "executable not found",
+            ):
+                _run_command(["missing"], display_path=Path("a.mkv"))
+
+        with patch(
+            "media_tool.metadata.subprocess.run",
+            side_effect=OSError("permission denied"),
+        ):
+            with self.assertRaisesRegex(
+                MetadataExecutionError,
+                "cannot execute",
+            ):
+                _run_command(["tool"], display_path=Path("a.mkv"))
+
+        completed = subprocess.CompletedProcess(
+            [],
+            2,
+            stdout="",
+            stderr=" bad input \n",
+        )
+        with patch(
+            "media_tool.metadata.subprocess.run",
+            return_value=completed,
+        ):
+            with self.assertRaisesRegex(
+                MetadataExecutionError,
+                "bad input",
+            ) as raised:
+                _run_command(["tool"], display_path=Path("a.mkv"))
+        self.assertEqual(raised.exception.command, ("tool",))
+
+    def test_image_executable_prefers_magick_and_reports_missing(self) -> None:
+        with patch(
+            "media_tool.metadata.shutil.which",
+            side_effect=lambda name: f"/bin/{name}" if name == "magick" else None,
+        ):
+            self.assertEqual(_image_executable(), "/bin/magick")
+
+        with patch(
+            "media_tool.metadata.shutil.which",
+            side_effect=lambda name: f"/bin/{name}" if name == "convert" else None,
+        ):
+            self.assertEqual(_image_executable(), "/bin/convert")
+
+        with patch("media_tool.metadata.shutil.which", return_value=None):
+            with self.assertRaisesRegex(
+                MetadataExecutionError,
+                "not found",
+            ):
+                _image_executable()
+
+
+class InstallTests(unittest.TestCase):
+    def test_install_replaces_source_and_removes_backup_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "Movie.mkv")
+            temporary = Path(directory, "temporary.mkv")
+            source.write_bytes(b"original")
+            temporary.write_bytes(b"stripped")
+
+            backup = _install_output(source, temporary, keep=False)
+
+            self.assertIsNone(backup)
+            self.assertEqual(source.read_bytes(), b"stripped")
+            self.assertFalse(temporary.exists())
+            self.assertEqual(list(Path(directory).glob("*.bak")), [])
+
+    def test_install_keep_preserves_backup(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "Movie.mkv")
+            temporary = Path(directory, "temporary.mkv")
+            source.write_bytes(b"original")
+            temporary.write_bytes(b"stripped")
+
+            backup = _install_output(source, temporary, keep=True)
+
+            assert backup is not None
+            self.assertEqual(source.read_bytes(), b"stripped")
+            self.assertEqual(backup.read_bytes(), b"original")
+            self.assertTrue(backup.name.endswith(".bak"))
+
+    def test_install_restores_source_when_replacement_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "Movie.mkv")
+            temporary = Path(directory, "temporary.mkv")
+            source.write_bytes(b"original")
+            temporary.write_bytes(b"stripped")
+
+            with patch(
+                "media_tool.metadata.os.replace",
+                side_effect=OSError("cross-device"),
+            ):
+                with self.assertRaisesRegex(
+                    MetadataExecutionError,
+                    "cannot install output",
+                ) as raised:
+                    _install_output(source, temporary, keep=False)
+
+            self.assertIsNone(raised.exception.backup_path)
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertTrue(temporary.exists())
+
+    def test_install_retains_backup_when_restore_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "Movie.mkv")
+            temporary = Path(directory, "temporary.mkv")
+            source.write_bytes(b"original")
+            temporary.write_bytes(b"stripped")
+
+            original_rename = Path.rename
+
+            def fail_restore(path: Path, target: Path) -> Path:
+                if path == source:
+                    return original_rename(path, target)
+                raise OSError("restore failed")
+
+            with patch(
+                "media_tool.metadata.os.replace",
+                side_effect=OSError("install failed"),
+            ), patch.object(
+                Path,
+                "rename",
+                new=fail_restore,
+            ):
+                with self.assertRaisesRegex(
+                    MetadataExecutionError,
+                    "backup retained",
+                ) as raised:
+                    _install_output(source, temporary, keep=False)
+
+            backup = raised.exception.backup_path
+            assert backup is not None
+            self.assertTrue(backup.exists())
+            self.assertEqual(backup.read_bytes(), b"original")
+
+    def test_install_reports_source_backup_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "Movie.mkv")
+            temporary = Path(directory, "temporary.mkv")
+            source.write_bytes(b"original")
+            temporary.write_bytes(b"stripped")
+
+            with patch.object(
+                Path,
+                "rename",
+                side_effect=OSError("disk full"),
+            ):
+                with self.assertRaisesRegex(
+                    MetadataExecutionError,
+                    "cannot back up",
+                ):
+                    _install_output(source, temporary, keep=False)
+
+            self.assertEqual(source.read_bytes(), b"original")
+
+
+class ExecuteTests(unittest.TestCase):
+    def run_execute(
+        self,
+        plan: StripPlan,
+        *,
+        write_output: bool = True,
+    ) -> tuple[StripResult, list[list[str]]]:
+        commands: list[list[str]] = []
+
+        def fake_run(
+            command: list[str],
+            *,
+            display_path: Path,
+        ) -> subprocess.CompletedProcess[str]:
+            del display_path
+            commands.append(command)
+            output = Path(command[-1].removeprefix("file:"))
+            if write_output:
+                output.write_bytes(b"stripped")
+            else:
+                output.unlink()
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with patch("media_tool.metadata._run_command", side_effect=fake_run):
+            result = execute_strip_plan(plan)
+        return result, commands
+
+    def test_executes_ffmpeg_and_atomically_replaces_source(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "Movie.mkv")
+            source.write_bytes(b"original")
+            plan = make_plan(
+                source,
+                streams=(make_stream(0, "video", language="eng"),),
+            )
+
+            result, commands = self.run_execute(plan)
+
+            self.assertEqual(source.read_bytes(), b"stripped")
+            self.assertEqual(result.output, source)
+            self.assertIsNone(result.backup_path)
+            self.assertEqual(len(commands), 1)
+            temporary = Path(commands[0][-1].removeprefix("file:"))
+            self.assertEqual(temporary.parent, source.parent)
+            self.assertTrue(temporary.name.startswith(".Movie."))
+            self.assertNotEqual(temporary, source)
+            self.assertEqual(
+                list(Path(directory).glob("*.tmp*")),
+                [],
+            )
+
+    def test_keep_option_retains_backup(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "Movie.mkv")
+            source.write_bytes(b"original")
+            plan = make_plan(source, keep=True)
+
+            result, _ = self.run_execute(plan)
+
+            assert result.backup_path is not None
+            self.assertEqual(result.backup_path.read_bytes(), b"original")
+            self.assertEqual(source.read_bytes(), b"stripped")
+
+    def test_executes_image_command(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "poster.jpg")
+            source.write_bytes(b"original")
+            plan = make_plan(
+                source,
+                kind="image",
+                output_format="image",
+            )
+
+            with patch(
+                "media_tool.metadata._image_executable",
+                return_value="/bin/magick",
+            ):
+                result, commands = self.run_execute(plan)
+
+            self.assertEqual(commands[0][:3], ["/bin/magick", str(source), "-strip"])
+            self.assertEqual(source.read_bytes(), b"stripped")
+            self.assertEqual(result.command[0], "/bin/magick")
+
+    def test_command_failure_preserves_source_and_cleans_temporary(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "Movie.mkv")
+            source.write_bytes(b"original")
+            plan = make_plan(source)
+
+            with patch(
+                "media_tool.metadata._run_command",
+                side_effect=MetadataExecutionError("ffmpeg failed"),
+            ):
+                with self.assertRaisesRegex(
+                    MetadataExecutionError,
+                    "ffmpeg failed",
+                ):
+                    execute_strip_plan(plan)
+
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertEqual(list(Path(directory).glob("*.tmp*")), [])
+
+    def test_missing_output_preserves_source_and_cleans_temporary(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "Movie.mkv")
+            source.write_bytes(b"original")
+            plan = make_plan(source)
+
+            with self.assertRaisesRegex(
+                MetadataExecutionError,
+                "without creating an output",
+            ):
+                self.run_execute(plan, write_output=False)
+
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertEqual(list(Path(directory).glob("*.tmp*")), [])
+
+    def test_temporary_output_stays_beside_source(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "Movie.mkv")
+            source.touch()
+
+            temporary = _temporary_output_path(source)
+
+            self.assertEqual(temporary.parent, source.parent)
+            self.assertEqual(temporary.suffix, ".mkv")
+            self.assertTrue(temporary.exists())
+            temporary.unlink()
+
+    def test_backup_names_are_unique(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "Movie.mkv")
+            source.touch()
+            first = Path(directory, "Movie.mkv_20200101-000000.bak")
+            second = Path(
+                directory,
+                "Movie.mkv_20200101-000000.bak-01",
+            )
+            first.touch()
+            second.touch()
+
+            with patch(
+                "media_tool.metadata.datetime",
+            ) as clock:
+                clock.now.return_value.strftime.return_value = "20200101-000000"
+                candidate = _unique_backup_path(source)
+
+            self.assertEqual(
+                candidate,
+                Path(
+                    directory,
+                    "Movie.mkv_20200101-000000.bak-02",
+                ),
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -15,6 +15,7 @@ dependencies = [
 
 [project.scripts]
 add-subtitles = "media_tool.subtitles_cli:main"
+strip-metadata = "media_tool.metadata_cli:main"
 vidname-cleanup = "media_tool.cli:main"
 
 [tool.setuptools.packages.find]

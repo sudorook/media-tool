@@ -14,7 +14,8 @@ from typing import Any
 
 _PROBE_ENTRIES = (
     "stream=index,codec_type,codec_name,width,height,field_order,"
-    "channels,channel_layout:stream_disposition=default,attached_pic"
+    "channels,channel_layout:stream_disposition=default,attached_pic:"
+    "stream_tags=language,title:format=format_name"
 )
 _INTERLACED_FIELD_ORDERS = frozenset(
     {"bb", "bt", "bottom_first", "tb", "top_first", "tt"}
@@ -75,6 +76,8 @@ class StreamInfo:
     field_order: str | None = None
     channels: int | None = None
     channel_layout: str | None = None
+    language: str | None = None
+    title: str | None = None
     disposition: StreamDisposition = StreamDisposition()
 
 
@@ -83,6 +86,7 @@ class MediaInfo:
     """Typed information returned by one FFprobe invocation."""
 
     streams: tuple[StreamInfo, ...]
+    format_name: str | None = None
 
 
 def _optional_int(value: object, field: str) -> int | None:
@@ -118,6 +122,26 @@ def _disposition_flag(
     )
 
 
+def _stream_tags(
+    value: object,
+    position: int,
+) -> tuple[str | None, str | None]:
+    if value is None:
+        return None, None
+    if not isinstance(value, dict):
+        raise MediaProbeError(
+            f"FFprobe stream {position} has invalid tags"
+        )
+    tags = {
+        str(key).casefold(): tag_value
+        for key, tag_value in value.items()
+    }
+    return (
+        _optional_str(tags.get("language"), "language"),
+        _optional_str(tags.get("title"), "title"),
+    )
+
+
 def _parse_stream(raw: Any, position: int) -> StreamInfo:
     if not isinstance(raw, dict):
         raise MediaProbeError(f"FFprobe stream {position} is not an object")
@@ -137,6 +161,8 @@ def _parse_stream(raw: Any, position: int) -> StreamInfo:
             f"FFprobe stream {position} has invalid disposition"
         )
 
+    language, title = _stream_tags(raw.get("tags"), position)
+
     return StreamInfo(
         index=index,
         codec_type=codec_type,
@@ -148,6 +174,8 @@ def _parse_stream(raw: Any, position: int) -> StreamInfo:
         channel_layout=_optional_str(
             raw.get("channel_layout"), "channel_layout"
         ),
+        language=language,
+        title=title,
         disposition=StreamDisposition(
             default=_disposition_flag(
                 disposition_raw.get("default"),
@@ -163,7 +191,12 @@ def _parse_stream(raw: Any, position: int) -> StreamInfo:
     )
 
 
-def probe_media(path: str | Path) -> MediaInfo:
+def probe_media(
+    path: str | Path,
+    *,
+    probe_size: str | int | None = None,
+    analyze_duration: str | int | None = None,
+) -> MediaInfo:
     """Run FFprobe and return typed stream information for ``path``."""
 
     source = Path(path)
@@ -174,16 +207,22 @@ def probe_media(path: str | Path) -> MediaInfo:
             f"cannot resolve media path {source.name!r}: {error}"
         ) from error
 
-    command = [
-        "ffprobe",
-        "-v",
-        "error",
-        "-show_entries",
-        _PROBE_ENTRIES,
-        "-of",
-        "json",
-        str(resolved_path),
-    ]
+    command = ["ffprobe"]
+    if probe_size is not None:
+        command.extend(["-probesize", str(probe_size)])
+    if analyze_duration is not None:
+        command.extend(["-analyzeduration", str(analyze_duration)])
+    command.extend(
+        [
+            "-v",
+            "error",
+            "-show_entries",
+            _PROBE_ENTRIES,
+            "-of",
+            "json",
+            str(resolved_path),
+        ]
+    )
     try:
         completed = subprocess.run(
             command,
@@ -223,7 +262,15 @@ def probe_media(path: str | Path) -> MediaInfo:
         _parse_stream(stream, position)
         for position, stream in enumerate(streams_raw)
     )
-    return MediaInfo(streams=streams)
+    format_raw = payload.get("format")
+    if format_raw is not None and not isinstance(format_raw, dict):
+        raise MediaProbeError("ffprobe JSON format is not an object")
+    format_name = (
+        _optional_str(format_raw.get("format_name"), "format_name")
+        if isinstance(format_raw, dict)
+        else None
+    )
+    return MediaInfo(streams=streams, format_name=format_name)
 
 
 def _default_or_first(streams: list[StreamInfo]) -> StreamInfo | None:

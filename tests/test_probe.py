@@ -80,8 +80,10 @@ class ProbeMediaTests(unittest.TestCase):
                         "channels": 6,
                         "channel_layout": "5.1",
                         "disposition": {"default": 1, "attached_pic": 0},
+                        "tags": {"language": "eng", "title": "Main"},
                     },
-                ]
+                ],
+                "format": {"format_name": "matroska,webm"},
             }
         )
 
@@ -106,7 +108,83 @@ class ProbeMediaTests(unittest.TestCase):
         self.assertEqual(len(info.streams), 2)
         self.assertEqual(info.streams[0].height, 1080)
         self.assertEqual(info.streams[1].channel_layout, "5.1")
+        self.assertEqual(info.streams[1].language, "eng")
+        self.assertEqual(info.streams[1].title, "Main")
         self.assertTrue(info.streams[1].disposition.default)
+        self.assertEqual(info.format_name, "matroska,webm")
+
+    def test_empty_and_mixed_case_tags(self) -> None:
+        info = self.run_probe(
+            {
+                "streams": [
+                    {
+                        "index": 0,
+                        "codec_type": "video",
+                        "tags": {"Language": "jpn", "TITLE": ""},
+                    }
+                ]
+            }
+        )
+
+        self.assertEqual(info.streams[0].language, "jpn")
+        self.assertEqual(info.streams[0].title, "")
+        self.assertIsNone(info.format_name)
+
+    def test_passes_optional_probe_limits(self) -> None:
+        completed = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout=json.dumps({"streams": []}),
+            stderr="",
+        )
+        with patch(
+            "media_tool.probe.subprocess.run",
+            return_value=completed,
+        ) as run:
+            probe_media(
+                Path("Movie.2020.mkv"),
+                probe_size="1G",
+                analyze_duration=1000,
+            )
+
+        self.assertEqual(
+            run.call_args.args[0][:5],
+            ["ffprobe", "-probesize", "1G", "-analyzeduration", "1000"],
+        )
+
+    def test_rejects_invalid_stream_tags(self) -> None:
+        with self.assertRaisesRegex(MediaProbeError, "invalid tags"):
+            self.run_probe(
+                {
+                    "streams": [
+                        {
+                            "index": 0,
+                            "codec_type": "video",
+                            "tags": ["language", "eng"],
+                        }
+                    ]
+                }
+            )
+        with self.assertRaisesRegex(MediaProbeError, "invalid 'language'"):
+            self.run_probe(
+                {
+                    "streams": [
+                        {
+                            "index": 0,
+                            "codec_type": "video",
+                            "tags": {"language": 3},
+                        }
+                    ]
+                }
+            )
+
+    def test_rejects_invalid_format(self) -> None:
+        with self.assertRaisesRegex(MediaProbeError, "format is not an object"):
+            self.run_probe({"streams": [], "format": "matroska"})
+        with self.assertRaisesRegex(MediaProbeError, "invalid 'format_name'"):
+            self.run_probe(
+                {"streams": [], "format": {"format_name": ["matroska"]}}
+            )
 
     def test_rejects_invalid_disposition_flags(self) -> None:
         with self.assertRaisesRegex(MediaProbeError, "disposition"):

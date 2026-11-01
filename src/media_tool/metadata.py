@@ -1,0 +1,465 @@
+# SPDX-FileCopyrightText: 2026 sudorook <daemon@nullcodon.com>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Safely remove media metadata while preserving streams and disposition."""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Sequence
+
+from .probe import MediaInfo, MediaProbeError, StreamInfo, probe_media
+
+_PROBE_SIZE = "1G"
+_ANALYZE_DURATION = "1G"
+_IMAGE_SUFFIXES = frozenset({".jpeg", ".jpg"})
+_COVER_CODECS = frozenset({"jpeg", "jpg", "mjpeg", "png"})
+_MP4_FORMATS = frozenset(
+    {"3g2", "3gp", "m4a", "m4v", "mj2", "mov", "mp4"}
+)
+_STATIC_TITLE_RULES: tuple[tuple[str, str], ...] = (
+    (r"GalaxyRG.*GalaxyRG", ""),
+    (r"\[Exiled-Destiny\] ?", ""),
+    (r"^\[RH\] (.*) (\[Dual Audio\])* *(\[BDrip\])* *(\[1080p\])*", r"\1"),
+    (r"\[Kametsu\] ?", ""),
+    (r" \[AnimeRG\]$", ""),
+    (r"\[Reaktor\] ?", ""),
+    (r"\[Meguca\] ?", ""),
+    (r" ?\[Vivid-Watashi\] ?", ""),
+    (r"\[CBM\] ?", ""),
+    (r"\[gg\] ?", ""),
+    (r"\[zza\] ?", ""),
+    (r"\[Orphan\] ?", ""),
+    (r"\[Doki\] ?", ""),
+    (r"\[FFF\] ?", ""),
+    (r"\[UQW\] ?", ""),
+    (r"\[Mkvking.*\] ?", ""),
+    (r"BDRip.*HighCode", ""),
+    (r" ?\(Exiled-Destiny\)", ""),
+    (r" ?\(Doki\)", ""),
+    (r".*FMA1394.*", ""),
+    (r"Ganool", ""),
+    (r"Encoded by Hunter.*", ""),
+    (r"sujaidr.*", ""),
+    (r"-Gabe-", ""),
+    (r"Presented By EMBER", ""),
+    (r"LOKiHD@Telly", ""),
+    (r"\.\.\.\.\.::::: TaRa :::::\.\.\.\.\.", ""),
+    (r".*GalaxyTV.*", ""),
+    (r"\[Judas\] (?:x26[4-5] .*)?", ""),
+    (r"Encoded by Sartre", ""),
+    (r"H\.26[45]", ""),
+    (r".*-EPiC@HDArea", ""),
+    (r".*-MkvCage\.com", ""),
+    (r"\((?:1280|1920)x(?:720|1080) .*\)", ""),
+    (r"(?:720|1080)p \[H264-mp4\]", ""),
+    (r" \[BD (?:720|1080)p\]", ""),
+    (r"(?:720|1080)p h\.26[45]", ""),
+    (r" ?\[(?:720|1080)p[. ]?[xh]\.?26[45]\]", ""),
+    (r"\.(?:avi|mkv|mp4)$", ""),
+    (r"ISO Media file produced by Google Inc\.", ""),
+)
+_STATIC_TITLE_PATTERNS = tuple(
+    (re.compile(pattern), replacement)
+    for pattern, replacement in _STATIC_TITLE_RULES
+)
+
+
+class MetadataError(ValueError):
+    """Raised when a metadata-stripping plan cannot be built safely."""
+
+
+class MetadataExecutionError(OSError):
+    """Raised when a validated metadata-stripping plan fails."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        backup_path: Path | None = None,
+        command: Sequence[str] = (),
+    ) -> None:
+        super().__init__(message)
+        self.backup_path = backup_path
+        self.command = tuple(command)
+
+
+@dataclass(frozen=True)
+class StripOptions:
+    """Options controlling metadata stripping."""
+
+    keep: bool = False
+
+
+@dataclass(frozen=True)
+class StripPlan:
+    """A validated metadata-stripping plan."""
+
+    source: Path
+    kind: str
+    output_format: str
+    streams: tuple[StreamInfo, ...]
+    options: StripOptions = StripOptions()
+
+
+@dataclass(frozen=True)
+class StripResult:
+    """Completed metadata-stripping details."""
+
+    output: Path
+    backup_path: Path | None
+    command: tuple[str, ...]
+
+
+def _format_names(info: MediaInfo) -> set[str]:
+    return {
+        value.casefold()
+        for value in (info.format_name or "").split(",")
+        if value
+    }
+
+
+def _plan_kind(
+    info: MediaInfo,
+    source: Path,
+) -> tuple[str, str]:
+    suffix = source.suffix.casefold()
+    formats = _format_names(info)
+    if suffix in _IMAGE_SUFFIXES:
+        return "image", "image"
+    if suffix == ".webm":
+        return "video", "webm"
+    if "matroska" in formats:
+        return "video", "matroska"
+    if "webm" in formats:
+        return "video", "webm"
+    if formats.intersection(_MP4_FORMATS):
+        return "video", "mp4"
+    if "avi" in formats:
+        return "video", "avi"
+    raise MetadataError(
+        f"unsupported media format for {source.name!r}: "
+        f"{info.format_name or 'unknown'}"
+    )
+
+
+def build_strip_plan(
+    source: str | Path,
+    options: StripOptions | None = None,
+) -> StripPlan:
+    """Probe ``source`` and return a validated metadata-stripping plan."""
+
+    path = Path(source).resolve()
+    if not path.is_file():
+        raise MetadataError(f"input file does not exist: {path}")
+    try:
+        info = probe_media(
+            path,
+            probe_size=_PROBE_SIZE,
+            analyze_duration=_ANALYZE_DURATION,
+        )
+    except MediaProbeError as error:
+        raise MetadataError(str(error)) from error
+    kind, output_format = _plan_kind(info, path)
+    return StripPlan(
+        source=path,
+        kind=kind,
+        output_format=output_format,
+        streams=info.streams,
+        options=options or StripOptions(),
+    )
+
+
+def _dynamic_title_patterns(source: Path) -> tuple[tuple[re.Pattern[str], str], ...]:
+    name = source.stem.replace(" ", ".")
+    lowered = name.casefold()
+    return (
+        (
+            re.compile(re.escape(lowered) + r".*brrip", re.IGNORECASE),
+            "",
+        ),
+        (re.compile(re.escape(name) + r".*"), ""),
+        (re.compile(re.escape(name) + r" - YIFY"), ""),
+        (re.compile(re.escape(name) + r"\..*-SARTRE"), ""),
+        (re.compile(re.escape(name) + r"\..*-WiNTeaM"), ""),
+    )
+
+
+def clean_track_title(title: str, source: Path) -> str:
+    """Remove release and encoder branding from one track title."""
+
+    cleaned = title
+    for pattern, replacement in _STATIC_TITLE_PATTERNS:
+        cleaned = pattern.sub(replacement, cleaned)
+    for pattern, replacement in _dynamic_title_patterns(source):
+        cleaned = pattern.sub(replacement, cleaned)
+    return cleaned.strip()
+
+
+def _is_cover(stream: StreamInfo) -> bool:
+    if stream.codec_type.casefold() != "video":
+        return False
+    return (
+        stream.disposition.attached_pic
+        or (stream.codec_name or "").casefold() in _COVER_CODECS
+    )
+
+
+def _track_specifiers(
+    streams: Sequence[StreamInfo],
+) -> list[tuple[str, int, StreamInfo]]:
+    counters = {"audio": 0, "subtitle": 0, "video": 0}
+    tracks: list[tuple[str, int, StreamInfo]] = []
+    for stream in streams:
+        codec_type = stream.codec_type.casefold()
+        if codec_type not in counters:
+            continue
+        counter = counters[codec_type]
+        counters[codec_type] += 1
+        if _is_cover(stream):
+            continue
+        tracks.append((codec_type, counter, stream))
+    return tracks
+
+
+def _ffmpeg_path(path: Path) -> str:
+    return f"file:{path}"
+
+
+def build_strip_ffmpeg_command(
+    plan: StripPlan,
+    *,
+    output: Path | None = None,
+) -> list[str]:
+    """Build a shell-free FFmpeg command for a validated strip plan."""
+
+    if plan.kind != "video":
+        raise ValueError("FFmpeg command requested for a non-video plan")
+    destination = output or plan.source
+    command = [
+        "ffmpeg",
+        "-probesize",
+        _PROBE_SIZE,
+        "-analyzeduration",
+        _ANALYZE_DURATION,
+        "-v",
+        "error",
+        "-i",
+        _ffmpeg_path(plan.source),
+        "-map_metadata",
+        "-1",
+        "-map_chapters",
+        "0",
+        "-map",
+        "0",
+        "-c",
+        "copy",
+    ]
+
+    for codec_type, counter, stream in _track_specifiers(plan.streams):
+        specifier = f"{codec_type[0]}:{counter}"
+        if stream.language:
+            command.extend(
+                [
+                    f"-metadata:s:{specifier}",
+                    f"language={stream.language}",
+                ]
+            )
+        title = clean_track_title(stream.title or "", plan.source)
+        command.extend(
+            [
+                f"-metadata:s:{specifier}",
+                f"title={title}",
+                f"-metadata:s:{specifier}",
+                f"handler_name={title}",
+            ]
+        )
+
+    command.extend(
+        [
+            "-f",
+            plan.output_format,
+            "-y",
+            _ffmpeg_path(destination),
+        ]
+    )
+    return command
+
+
+def build_image_strip_command(
+    plan: StripPlan,
+    executable: str,
+    *,
+    output: Path,
+) -> list[str]:
+    """Build an ImageMagick command for a validated image plan."""
+
+    if plan.kind != "image":
+        raise ValueError("image command requested for a non-image plan")
+    return [executable, str(plan.source), "-strip", str(output)]
+
+
+def _unique_backup_path(source: Path) -> Path:
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    base = source.with_name(f"{source.name}_{stamp}.bak")
+    candidate = base
+    suffix = 1
+    while candidate.exists():
+        candidate = base.with_name(f"{base.name}-{suffix:02d}")
+        suffix += 1
+    return candidate
+
+
+def _temporary_output_path(source: Path) -> Path:
+    handle = tempfile.NamedTemporaryFile(
+        prefix=f".{source.stem}.",
+        suffix=source.suffix,
+        dir=source.parent,
+        delete=False,
+    )
+    path = Path(handle.name)
+    handle.close()
+    return path
+
+
+def _image_executable() -> str:
+    for name in ("magick", "convert"):
+        executable = shutil.which(name)
+        if executable is not None:
+            return executable
+    raise MetadataExecutionError(
+        "ImageMagick executable not found (magick or convert)"
+    )
+
+
+def _run_command(
+    command: Sequence[str],
+    *,
+    display_path: Path,
+) -> subprocess.CompletedProcess[str]:
+    try:
+        completed = subprocess.run(
+            list(command),
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except FileNotFoundError as error:
+        raise MetadataExecutionError(
+            f"{command[0]} executable not found",
+            command=command,
+        ) from error
+    except OSError as error:
+        raise MetadataExecutionError(
+            f"cannot execute {command[0]}: {error}",
+            command=command,
+        ) from error
+    if completed.returncode != 0:
+        detail = completed.stderr.strip() or "unknown error"
+        raise MetadataExecutionError(
+            f"{command[0]} failed for {display_path.name!r}: {detail}",
+            command=command,
+        )
+    return completed
+
+
+def _install_output(
+    source: Path,
+    temporary_output: Path,
+    *,
+    keep: bool,
+) -> Path | None:
+    backup_path = _unique_backup_path(source)
+    try:
+        source.rename(backup_path)
+    except OSError as error:
+        raise MetadataExecutionError(
+            f"cannot back up {source.name!r}: {error}"
+        ) from error
+
+    try:
+        os.replace(temporary_output, source)
+    except OSError as error:
+        try:
+            backup_path.rename(source)
+        except OSError as restore_error:
+            raise MetadataExecutionError(
+                f"cannot install output: {error}; cannot restore original: "
+                f"{restore_error}; backup retained at {backup_path}",
+                backup_path=backup_path,
+            ) from error
+        raise MetadataExecutionError(
+            f"cannot install output: {error}",
+        ) from error
+
+    if keep:
+        return backup_path
+    try:
+        backup_path.unlink()
+    except OSError:
+        return backup_path
+    return None
+
+
+def execute_strip_plan(plan: StripPlan) -> StripResult:
+    """Strip metadata and atomically replace the original file."""
+
+    if plan.kind == "image":
+        executable = _image_executable()
+        temporary_output = _temporary_output_path(plan.source)
+        command = build_image_strip_command(
+            plan,
+            executable,
+            output=temporary_output,
+        )
+    else:
+        temporary_output = _temporary_output_path(plan.source)
+        command = build_strip_ffmpeg_command(
+            plan,
+            output=temporary_output,
+        )
+
+    try:
+        _run_command(command, display_path=plan.source)
+        if not temporary_output.is_file():
+            raise MetadataExecutionError(
+                "command completed without creating an output file",
+                command=command,
+            )
+        backup_path = _install_output(
+            plan.source,
+            temporary_output,
+            keep=plan.options.keep,
+        )
+    finally:
+        if temporary_output.exists():
+            temporary_output.unlink()
+
+    return StripResult(
+        output=plan.source,
+        backup_path=backup_path,
+        command=tuple(command),
+    )
+
+
+__all__ = [
+    "MetadataError",
+    "MetadataExecutionError",
+    "StripOptions",
+    "StripPlan",
+    "StripResult",
+    "build_image_strip_command",
+    "build_strip_ffmpeg_command",
+    "build_strip_plan",
+    "clean_track_title",
+    "execute_strip_plan",
+]
