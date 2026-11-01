@@ -1,0 +1,697 @@
+# SPDX-FileCopyrightText: 2026 sudorook <daemon@nullcodon.com>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Filename normalization and safe rename planning for media files."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from enum import Enum
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Iterable
+
+import pycountry
+
+VIDEO_EXTENSIONS = frozenset(
+    {
+        ".avi",
+        ".flv",
+        ".m2ts",
+        ".m4v",
+        ".mkv",
+        ".mov",
+        ".mp4",
+        ".mpeg",
+        ".mpg",
+        ".ts",
+        ".webm",
+        ".wmv",
+    }
+)
+AUDIO_EXTENSIONS = frozenset(
+    {
+        ".aac",
+        ".ac3",
+        ".dts",
+        ".eac3",
+        ".flac",
+        ".m4a",
+        ".mka",
+        ".mp3",
+        ".oga",
+        ".ogg",
+        ".opus",
+        ".wav",
+    }
+)
+SUBTITLE_EXTENSIONS = frozenset(
+    {
+        ".ass",
+        ".smi",
+        ".srt",
+        ".ssa",
+        ".sub",
+        ".sup",
+        ".vtt",
+    }
+)
+
+_SEPARATORS = " ._-"
+_TOKEN_RE = re.compile(r"\[[^\]]*\]|\([^()]*\)|[^\s._\-\[\]()]+")
+
+_SOURCE_TAGS = frozenset(
+    {
+        "bdrip",
+        "bluray",
+        "brrip",
+        "dvd",
+        "dvd5",
+        "dvd9",
+        "dvdrip",
+        "hdrip",
+        "hdtv",
+        "nf",
+        "remux",
+        "webdl",
+        "webrip",
+    }
+)
+_CODEC_TAGS = frozenset(
+    {
+        "av1",
+        "avc",
+        "h264",
+        "h265",
+        "hevc",
+        "x264",
+        "x265",
+    }
+)
+_RESOLUTION_TAGS = frozenset(
+    f"{height}{suffix}"
+    for height in ("480", "576", "720", "1080", "1440", "2160", "4320")
+    for suffix in ("i", "p")
+)
+_EDITION_TAGS = frozenset(
+    {
+        "criterion",
+        "directorscut",
+        "extended",
+        "extendedcut",
+        "japanese",
+        "limited",
+        "proper",
+        "rarbg",
+        "remastered",
+        "repack",
+        "silence",
+        "specialedition",
+        "theatricalcut",
+        "uncut",
+        "unrated",
+    }
+)
+_RELEASE_TAG_CATEGORIES: dict[str, str] = {
+    **{tag: "source" for tag in _SOURCE_TAGS},
+    **{tag: "codec" for tag in _CODEC_TAGS},
+    **{tag: "resolution" for tag in _RESOLUTION_TAGS},
+    **{tag: "edition" for tag in _EDITION_TAGS},
+}
+_SIMPLE_FLAGS = frozenset({"cc", "default", "foreign", "forced", "sdh"})
+_SPECIAL_LANGUAGE_ALIASES: dict[str, tuple[str, str | None, str | None]] = {
+    "es-la": ("es", "LA", None),
+    "chi(traditional)": ("zh", None, "Hant"),
+    "chi(simplified)": ("zh", None, "Hans"),
+}
+
+
+class MediaKind(str, Enum):
+    VIDEO = "video"
+    AUDIO = "audio"
+    SUBTITLE = "subtitle"
+
+
+class InvalidFilenameError(ValueError):
+    """Raised when a supported media filename cannot be normalized safely."""
+
+
+class RenameExecutionError(OSError):
+    """Raised when a validated rename plan fails partway through execution."""
+
+    def __init__(
+        self,
+        message: str,
+        completed: Iterable["RenameOperation"] = (),
+    ) -> None:
+        super().__init__(message)
+        self.completed = tuple(completed)
+
+
+@dataclass(frozen=True)
+class LanguageTag:
+    """A language resolved to a Jellyfin-compatible filename tag."""
+
+    code: str
+    name: str | None = None
+    alpha_2: str | None = None
+    alpha_3: str | None = None
+    region: str | None = None
+    script: str | None = None
+
+
+@dataclass(frozen=True)
+class MediaMetadata:
+    """Language, flags, and title information parsed from a media stem."""
+
+    title: str
+    language: LanguageTag | None
+    flags: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class RenameOperation:
+    source: Path
+    destination: Path
+
+
+@dataclass(frozen=True)
+class RenamePlan:
+    operations: tuple[RenameOperation, ...]
+    errors: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _Token:
+    text: str
+    start: int
+    gap_before: str
+
+
+@dataclass(frozen=True)
+class _ReleaseTag:
+    category: str
+    key: str
+
+
+@lru_cache(maxsize=1)
+def _language_name_index() -> dict[str, Any]:
+    index: dict[str, Any] = {}
+    for language in pycountry.languages:
+        for attribute in ("name", "common_name", "inverted_name"):
+            value = getattr(language, attribute, None)
+            if value:
+                index.setdefault(value.casefold(), language)
+    return index
+
+
+@lru_cache(maxsize=1)
+def _bibliographic_index() -> dict[str, Any]:
+    index: dict[str, Any] = {}
+    for language in pycountry.languages:
+        value = getattr(language, "bibliographic", None)
+        if value:
+            index[value.casefold()] = language
+    return index
+
+
+def _find_language(value: str) -> Any | None:
+    candidate = value.casefold()
+    if not candidate:
+        return None
+
+    if len(candidate) == 2:
+        return pycountry.languages.get(alpha_2=candidate)
+    if len(candidate) == 3:
+        return (
+            pycountry.languages.get(alpha_3=candidate)
+            or _bibliographic_index().get(candidate)
+        )
+    return _language_name_index().get(candidate)
+
+
+def _make_language_tag(
+    language: Any,
+    *,
+    region: str | None = None,
+    script: str | None = None,
+) -> LanguageTag | None:
+    alpha_2 = getattr(language, "alpha_2", None)
+    alpha_3 = getattr(language, "alpha_3", None)
+    base = (alpha_2 or alpha_3 or "").lower()
+    if not base:
+        return None
+
+    if script:
+        code = f"{base}-{script.title()}"
+    elif region:
+        code = f"{base}-{region.upper()}"
+    else:
+        code = base
+
+    return LanguageTag(
+        code=code,
+        name=getattr(language, "name", None),
+        alpha_2=alpha_2,
+        alpha_3=alpha_3,
+        region=region.upper() if region else None,
+        script=script.title() if script else None,
+    )
+
+
+def resolve_language(value: str) -> LanguageTag | None:
+    """Resolve a language name or code to a canonical filename tag."""
+
+    raw = value.strip()
+    if not raw:
+        return None
+
+    alias_key = "".join(raw.casefold().split())
+    alias = _SPECIAL_LANGUAGE_ALIASES.get(alias_key)
+    if alias is not None:
+        language_code, region, script = alias
+        language = _find_language(language_code)
+        if language is None:
+            return None
+        return _make_language_tag(language, region=region, script=script)
+
+    normalized = raw.replace("_", "-")
+    base, separator, suffix = normalized.rpartition("-")
+    if separator and len(base) in {2, 3} and suffix.isalpha():
+        language = _find_language(base)
+        if language is not None and len(suffix) == 4:
+            return _make_language_tag(language, script=suffix)
+        if language is not None and len(suffix) == 2:
+            region = suffix.upper()
+            if pycountry.countries.get(alpha_2=region) is not None:
+                return _make_language_tag(language, region=region)
+
+    language = _find_language(raw)
+    return _make_language_tag(language) if language is not None else None
+
+
+def classify_media(filename: str | Path) -> MediaKind | None:
+    """Return the supported media kind based on the filename extension."""
+
+    suffix = Path(filename).suffix.casefold()
+    if suffix in VIDEO_EXTENSIONS:
+        return MediaKind.VIDEO
+    if suffix in AUDIO_EXTENSIONS:
+        return MediaKind.AUDIO
+    if suffix in SUBTITLE_EXTENSIONS:
+        return MediaKind.SUBTITLE
+    return None
+
+
+def _tokenize(value: str) -> tuple[_Token, ...]:
+    tokens: list[_Token] = []
+    previous_end = 0
+    for match in _TOKEN_RE.finditer(value):
+        tokens.append(
+            _Token(
+                text=match.group(0),
+                start=match.start(),
+                gap_before=value[previous_end : match.start()],
+            )
+        )
+        previous_end = match.end()
+    return tuple(tokens)
+
+
+def _token_key(value: str) -> str:
+    return "".join(character for character in value.casefold() if character.isalnum())
+
+
+def _is_bracket(token: _Token) -> bool:
+    return token.text.startswith("[") and token.text.endswith("]")
+
+
+def _is_parenthetical(token: _Token) -> bool:
+    return token.text.startswith("(") and token.text.endswith(")")
+
+
+def _parenthetical_content(token: _Token) -> str:
+    return token.text[1:-1].strip() if _is_parenthetical(token) else ""
+
+
+def _is_year_text(value: str) -> bool:
+    value = value.strip()
+    return (
+        len(value) == 4
+        and value.isdecimal()
+        and value.startswith(("19", "20"))
+    )
+
+
+def _is_numeric_title(value: str) -> bool:
+    value = value.strip()
+    return len(value) <= 3 and value.isdecimal()
+
+
+def _parse_episode(value: str) -> tuple[int, int] | None:
+    lowered = value.casefold()
+    if not lowered.startswith("s"):
+        return None
+    season, separator, episode = lowered[1:].partition("e")
+    if not separator or not season.isdecimal() or not episode.isdecimal():
+        return None
+    return int(season), int(episode)
+
+
+def _release_tag_at(tokens: tuple[_Token, ...], index: int) -> _ReleaseTag | None:
+    key = ""
+    for length in range(1, 4):
+        if index + length > len(tokens):
+            break
+        key += _token_key(tokens[index + length - 1].text)
+        category = _RELEASE_TAG_CATEGORIES.get(key)
+        if category is not None:
+            return _ReleaseTag(category=category, key=key)
+    return None
+
+
+def _is_single_release_tag(token: _Token) -> bool:
+    return _token_key(token.text) in _RELEASE_TAG_CATEGORIES
+
+
+def _find_language_suffix(value: str) -> tuple[str, LanguageTag] | None:
+    tokens = _tokenize(value)
+    if not tokens:
+        return None
+
+    first_start = max(0, len(tokens) - 4)
+    for start in range(first_start, len(tokens)):
+        token = tokens[start]
+        candidate = value[token.start :].strip()
+        language = resolve_language(candidate)
+        if language is not None:
+            title = value[: token.start].rstrip(_SEPARATORS)
+            return title, language
+    return None
+
+
+def _strip_trailing_simple_flags(value: str) -> str:
+    tokens = _tokenize(value)
+    end = len(tokens)
+    while end and _token_key(tokens[end - 1].text) in _SIMPLE_FLAGS:
+        end -= 1
+    if end == len(tokens):
+        return value
+    if end == 0:
+        return ""
+    return value[: tokens[end].start].rstrip(_SEPARATORS)
+
+
+def _prefix_has_language(value: str) -> bool:
+    return _find_language_suffix(_strip_trailing_simple_flags(value)) is not None
+
+
+def _split_metadata_suffix(
+    stem: str,
+    *,
+    parse_flags: bool,
+) -> tuple[str, LanguageTag | None, tuple[str, ...]]:
+    tokens = _tokenize(stem)
+    end = len(tokens)
+    flags: list[str] = []
+
+    if parse_flags:
+        while end:
+            token = tokens[end - 1]
+            key = _token_key(token.text)
+            if key in _SIMPLE_FLAGS:
+                flags.append(key)
+                end -= 1
+                continue
+            if key == "hi":
+                prefix = stem[: token.start].rstrip(_SEPARATORS)
+                if _prefix_has_language(prefix):
+                    flags.append("sdh")
+                    end -= 1
+                    continue
+            break
+
+    title_and_language = (
+        stem[: tokens[end].start].rstrip(_SEPARATORS) if end < len(tokens) else stem
+    )
+    parsed_language = _find_language_suffix(title_and_language)
+    if parsed_language is None:
+        title = title_and_language
+        language = None
+    else:
+        title, language = parsed_language
+
+    normalized_flags = tuple(reversed(dict.fromkeys(flags)))
+    return title, language, normalized_flags
+
+
+def parse_subtitle_metadata(stem: str) -> MediaMetadata:
+    """Parse subtitle language, accessibility, and external-track flags."""
+
+    title, language, flags = _split_metadata_suffix(stem, parse_flags=True)
+    return MediaMetadata(title=title, language=language, flags=flags)
+
+
+def _token_is_titlelike(token: _Token) -> bool:
+    if _is_bracket(token):
+        return False
+    if _is_parenthetical(token):
+        content = _parenthetical_content(token)
+        if _is_year_text(content):
+            return False
+        if _is_single_release_tag(token):
+            return False
+        return True
+    if _is_year_text(token.text):
+        return False
+    if _parse_episode(token.text) is not None:
+        return False
+    return True
+
+
+def _drop_leading_release_groups(tokens: tuple[_Token, ...]) -> set[int]:
+    dropped: set[int] = set()
+    index = 0
+    while index < len(tokens) and _is_bracket(tokens[index]):
+        if not any(_token_is_titlelike(token) for token in tokens[index + 1 :]):
+            break
+        dropped.add(index)
+        index += 1
+    return dropped
+
+
+def _release_cut(tokens: tuple[_Token, ...], anchor_end: int) -> int:
+    for index in range(anchor_end, len(tokens)):
+        tag = _release_tag_at(tokens, index)
+        if tag is None:
+            continue
+        if anchor_end or (
+            tag.category in {"codec", "resolution", "source"} and tag.key != "nf"
+        ):
+            return index
+    return len(tokens)
+
+
+def _render_gap(gap: str) -> str:
+    if "-" in gap:
+        return "-" if gap.strip() == "-" else " - "
+    return " "
+
+
+def cleanup_title(value: str) -> str:
+    """Normalize release metadata while preserving legitimate title text."""
+
+    tokens = _tokenize(value)
+    if not tokens:
+        return ""
+
+    parenthetical_year_index = next(
+        (
+            index
+            for index, token in enumerate(tokens)
+            if _is_parenthetical(token)
+            and _is_year_text(_parenthetical_content(token))
+        ),
+        None,
+    )
+    plain_year_index = next(
+        (
+            index
+            for index, token in enumerate(tokens)
+            if not _is_parenthetical(token) and _is_year_text(token.text)
+        ),
+        None,
+    )
+    episode_index = next(
+        (
+            index
+            for index, token in enumerate(tokens)
+            if not _is_parenthetical(token)
+            and _parse_episode(token.text) is not None
+        ),
+        None,
+    )
+
+    year_format_index = (
+        plain_year_index if parenthetical_year_index is None else None
+    )
+    first_year_index = (
+        parenthetical_year_index
+        if parenthetical_year_index is not None
+        else plain_year_index
+    )
+    anchor_candidates = [
+        index + 1
+        for index in (first_year_index, episode_index)
+        if index is not None
+    ]
+    anchor_end = max(anchor_candidates, default=0)
+
+    kept = tokens[: _release_cut(tokens, anchor_end)]
+    dropped = _drop_leading_release_groups(kept)
+    rendered: list[tuple[int, str]] = []
+
+    for index, token in enumerate(kept):
+        if index in dropped:
+            continue
+        if _is_bracket(token):
+            if anchor_end and index >= anchor_end:
+                continue
+            text = token.text
+        elif _is_parenthetical(token):
+            content = _parenthetical_content(token)
+            if not _is_year_text(content) and not _is_numeric_title(content):
+                continue
+            text = token.text
+        elif index == year_format_index:
+            text = f"({token.text})"
+        elif (episode := _parse_episode(token.text)) is not None:
+            text = f"S{episode[0]:02d}E{episode[1]:02d}"
+        else:
+            text = token.text
+        rendered.append((index, text))
+
+    if not rendered:
+        return ""
+
+    first_index, first_text = rendered[0]
+    prefix = value[: kept[first_index].start]
+    leading = prefix if prefix.strip() and set(prefix.strip()) <= {"-"} else ""
+    result = f"{leading}{first_text}"
+    previous_index = first_index
+    for index, text in rendered[1:]:
+        gap = kept[index].gap_before if index == previous_index + 1 else " "
+        result = f"{result}{_render_gap(gap)}{text}"
+        previous_index = index
+
+    return result.strip()
+
+
+def normalize_filename(filename: str) -> str | None:
+    """Return a normalized filename or ``None`` for unsupported media."""
+
+    kind = classify_media(filename)
+    if kind is None:
+        return None
+
+    path = Path(filename)
+    suffix = path.suffix
+    stem = path.stem
+
+    if kind is MediaKind.SUBTITLE:
+        metadata = parse_subtitle_metadata(stem)
+    elif kind is MediaKind.AUDIO:
+        title, language, _ = _split_metadata_suffix(stem, parse_flags=False)
+        metadata = MediaMetadata(title=title, language=language)
+    else:
+        metadata = MediaMetadata(title=stem, language=None)
+
+    if metadata.title:
+        title = cleanup_title(metadata.title)
+        if not title:
+            raise InvalidFilenameError(
+                f"{filename!r} has no usable title after cleanup"
+            )
+    else:
+        title = ""
+
+    parts: list[str] = []
+    if title:
+        parts.append(title)
+    if metadata.language is not None:
+        parts.append(metadata.language.code)
+    parts.extend(metadata.flags)
+
+    if not parts:
+        raise InvalidFilenameError(f"{filename!r} produces an empty filename")
+
+    return f"{'.'.join(parts)}{suffix}"
+
+
+def build_rename_plan(directory: Path) -> RenamePlan:
+    """Validate all current-directory renames before anything is moved."""
+
+    candidates: list[RenameOperation] = []
+    errors: list[str] = []
+    destinations: dict[str, Path] = {}
+
+    for source in sorted(directory.iterdir(), key=lambda path: path.name):
+        if not source.is_file() or source.name.startswith("."):
+            continue
+        try:
+            destination_name = normalize_filename(source.name)
+        except InvalidFilenameError as error:
+            errors.append(str(error))
+            continue
+        if destination_name is None or destination_name == source.name:
+            continue
+
+        destination = source.with_name(destination_name)
+        if destination.exists() or destination.is_symlink():
+            errors.append(
+                f"{source.name!r} would overwrite existing {destination.name!r}"
+            )
+            continue
+
+        key = destination.name.casefold()
+        previous = destinations.get(key)
+        if previous is not None:
+            errors.append(
+                f"{source.name!r} and {previous.name!r} both map to "
+                f"{destination.name!r}"
+            )
+            continue
+
+        destinations[key] = source
+        candidates.append(RenameOperation(source=source, destination=destination))
+
+    if errors:
+        return RenamePlan(operations=(), errors=tuple(errors))
+    return RenamePlan(operations=tuple(candidates), errors=())
+
+
+def execute_rename_plan(plan: RenamePlan) -> tuple[RenameOperation, ...]:
+    """Execute a validated plan, stopping on the first filesystem failure."""
+
+    if plan.errors:
+        raise ValueError("cannot execute a plan containing validation errors")
+
+    completed: list[RenameOperation] = []
+    for operation in plan.operations:
+        if operation.destination.exists() or operation.destination.is_symlink():
+            raise RenameExecutionError(
+                f"refusing to overwrite {operation.destination.name!r}",
+                completed,
+            )
+        try:
+            operation.source.rename(operation.destination)
+        except OSError as error:
+            raise RenameExecutionError(
+                f"failed to rename {operation.source.name!r}: {error}",
+                completed,
+            ) from error
+        completed.append(operation)
+
+    return tuple(completed)
