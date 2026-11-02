@@ -915,6 +915,7 @@ def normalize_filename_details(
     version_label: str | None = None,
     is_tv: bool = False,
     title_lookup: Callable[[str], str | TitleMetadata] | None = None,
+    lookup_reporter: Callable[[str, str], None] | None = None,
 ) -> NormalizedFilename | None:
     """Return a normalized filename and any provider metadata."""
 
@@ -957,6 +958,8 @@ def normalize_filename_details(
                 f"{filename!r} has no usable title after cleanup"
             )
         if title_lookup is not None:
+            if lookup_reporter is not None:
+                lookup_reporter(filename, title)
             resolved = title_lookup(title)
             if isinstance(resolved, TitleMetadata):
                 lookup_metadata = resolved
@@ -1062,6 +1065,7 @@ def build_rename_plan(
     labeler: Callable[[Path], str] | None = None,
     is_tv: bool = False,
     title_lookup: Callable[[str], str | TitleMetadata] | None = None,
+    lookup_reporter: Callable[[str, str], None] | None = None,
     sources: Iterable[Path] | None = None,
     destination_builder: (
         Callable[[Path, str, TitleMetadata | None], Path | PlannedDestination]
@@ -1100,6 +1104,7 @@ def build_rename_plan(
                 version_label=version_label,
                 is_tv=is_tv,
                 title_lookup=title_lookup,
+                lookup_reporter=lookup_reporter,
             )
         except (InvalidFilenameError, MediaProbeError) as error:
             normalization_errors[source] = str(error)
@@ -1138,6 +1143,7 @@ def build_rename_plan(
                     version_label=version_label,
                     is_tv=is_tv,
                     title_lookup=title_lookup,
+                    lookup_reporter=lookup_reporter,
                 )
                 if normalized is None:
                     continue

@@ -52,6 +52,7 @@ class TvshowOrganizer(FolderOrganizer):
         sources: Iterable[Path],
         *,
         title_lookup: Callable[[str], TitleMetadata] | None = None,
+        lookup_reporter: Callable[[str, str], None] | None = None,
     ) -> None:
         identities: set[tuple[str, int | None]] = set()
         root_identities: set[tuple[str, int | None]] = set()
@@ -87,6 +88,7 @@ class TvshowOrganizer(FolderOrganizer):
                         source.name,
                         is_tv=True,
                         title_lookup=title_lookup,
+                        lookup_reporter=lookup_reporter,
                     )
                     if normalized is None:
                         continue

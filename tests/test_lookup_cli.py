@@ -834,7 +834,10 @@ class LookupExecutionTests(CliHarness):
             )
 
             self.assertEqual(status, 1)
-            self.assertEqual(stdout, "")
+            self.assertEqual(
+                stdout,
+                "Looking up: Movie.2020.mkv -> Movie (2020)\n",
+            )
             self.assertIn("lookup failed", stderr)
             self.assertEqual(source.read_bytes(), b"unchanged")
 
@@ -854,11 +857,36 @@ class LookupExecutionTests(CliHarness):
             )
 
             self.assertEqual(status, 1)
-            self.assertEqual(stdout, "")
+            self.assertEqual(
+                stdout,
+                "Looking up: Movie.2020.mkv -> Movie (2020)\n",
+            )
             self.assertIn("lookup cancelled", stderr)
             self.assertEqual(service.calls, ["Movie (2020)"])
             self.confirm.assert_not_called()
             self.assertEqual(source.read_bytes(), b"unchanged")
+
+    def test_reports_source_and_query_once(self) -> None:
+        service = FakeLookupService({"Example Original (1960)": "Example Replacement (1960)"})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            filename = (
+                "Example.Original.1960.(Example.Replacement-Example.Director)."
+                "1080p.BRRip.x264-RELGROUP.mkv"
+            )
+            source = root / filename
+            source.write_bytes(b"video")
+
+            status, stdout, stderr = self.run_cli(
+                root,
+                ["--type", "movie", "--lookup", "--provider", "tmdb"],
+                service=service,
+            )
+
+            self.assertEqual(status, 0, stderr)
+            notice = f"Looking up: {filename} -> Example Original (1960)\n"
+            self.assertEqual(stdout.count(notice), 1)
+            self.assertEqual(service.calls, ["Example Original (1960)"])
 
     def test_configuration_failure_is_reported(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

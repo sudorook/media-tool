@@ -62,6 +62,19 @@ def _cached_lookup(
     return lookup
 
 
+def _lookup_reporter() -> Callable[[str, str], None]:
+    reported: set[tuple[str, str]] = set()
+
+    def report(filename: str, title: str) -> None:
+        key = (filename, title)
+        if key in reported:
+            return
+        reported.add(key)
+        print(f"Looking up: {filename} -> {title}")
+
+    return report
+
+
 def _select_provider_match(
     matches: tuple[ProviderMatch, ...],
 ) -> ProviderMatch:
@@ -208,6 +221,7 @@ def _rename(
     elif arguments.media_type == "tvshow":
         organizer = TvshowOrganizer(target.root)
     title_lookup = None
+    lookup_reporter = None
     if arguments.lookup:
         try:
             service = _lookup_service(
@@ -219,14 +233,20 @@ def _rename(
             print(f"error: cannot configure lookup: {error}", file=sys.stderr)
             return 1
         title_lookup = _cached_lookup(service.resolve_name)
+        lookup_reporter = _lookup_reporter()
     try:
         if organizer is not None:
-            organizer.analyze(target.sources, title_lookup=title_lookup)
+            organizer.analyze(
+                target.sources,
+                title_lookup=title_lookup,
+                lookup_reporter=lookup_reporter,
+            )
         plan = build_rename_plan(
             target.root,
             labeler=labeler,
             is_tv=arguments.media_type in {"tv", "tvshow"},
             title_lookup=title_lookup,
+            lookup_reporter=lookup_reporter,
             sources=target.sources,
             destination_builder=(
                 organizer.destination if organizer is not None else None

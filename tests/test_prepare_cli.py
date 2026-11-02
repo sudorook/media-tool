@@ -1209,6 +1209,28 @@ class LookupTests(PrepareHarness):
                     self.embed.assert_not_called()
                     self.assertEqual(source.read_bytes(), b"unchanged")
 
+    def test_reports_source_and_query_once(self) -> None:
+        service = FakeLookupService({"Example Original (1960)": "Example Replacement (1960)"})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            filename = (
+                "Example.Original.1960.(Example.Replacement-Example.Director)."
+                "1080p.BRRip.x264-RELGROUP.mkv"
+            )
+            source = root / filename
+            source.write_bytes(b"video")
+
+            status, stdout, stderr = self.run_cli(
+                root,
+                ["--type", "movie", "--lookup"],
+                service=service,
+            )
+
+            self.assertEqual(status, 0, stderr)
+            notice = f"Looking up: {filename} -> Example Original (1960)\n"
+            self.assertEqual(stdout.count(notice), 1)
+            self.assertEqual(service.calls, ["Example Original (1960)"])
+
     def test_provider_restrictions_are_preserved(self) -> None:
         cases = (
             ["--type", "movie", "--lookup", "--provider", "tvdb"],

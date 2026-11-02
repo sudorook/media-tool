@@ -52,6 +52,7 @@ class MovieOrganizer(FolderOrganizer):
         sources: Iterable[Path],
         *,
         title_lookup: Callable[[str], TitleMetadata] | None = None,
+        lookup_reporter: Callable[[str, str], None] | None = None,
     ) -> None:
         identities: set[tuple[str, int | None]] = set()
         root_identities: set[tuple[str, int | None]] = set()
@@ -83,6 +84,7 @@ class MovieOrganizer(FolderOrganizer):
                 normalized = normalize_filename_details(
                     filename,
                     title_lookup=title_lookup,
+                    lookup_reporter=lookup_reporter,
                 )
                 if normalized is None:
                     continue

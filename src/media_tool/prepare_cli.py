@@ -15,6 +15,7 @@ from . import debugging
 
 from .cli import (
     _cached_lookup,
+    _lookup_reporter,
     _lookup_service,
     _movie_version_label,
     _preview_directory,
@@ -269,6 +270,7 @@ def _prepare(
     elif arguments.media_type == "tvshow":
         organizer = TvshowOrganizer(target.root)
     title_lookup = None
+    lookup_reporter = None
     if arguments.lookup:
         try:
             service = _lookup_service(
@@ -280,14 +282,20 @@ def _prepare(
             print(f"error: cannot configure lookup: {error}", file=sys.stderr)
             return 1
         title_lookup = _cached_lookup(service.resolve_name)
+        lookup_reporter = _lookup_reporter()
     try:
         if organizer is not None:
-            organizer.analyze(target.sources, title_lookup=title_lookup)
+            organizer.analyze(
+                target.sources,
+                title_lookup=title_lookup,
+                lookup_reporter=lookup_reporter,
+            )
         plan = build_rename_plan(
             target.root,
             labeler=labeler,
             is_tv=arguments.media_type in {"tv", "tvshow"},
             title_lookup=title_lookup,
+            lookup_reporter=lookup_reporter,
             sources=target.sources,
             destination_builder=(
                 organizer.destination if organizer is not None else None
