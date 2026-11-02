@@ -91,7 +91,10 @@ _VERSION_LABEL_RE = re.compile(
 _SPLIT_RE = re.compile(r"[\s._()\[\]-]+")
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
 _URL_RE = re.compile(
-    r"(?i)(?:https?://|www\.|\b[\w-]+\.(?:com|net|org|mx|se|to|cat|sbs)\b)"
+    r"(?i)(?:"
+    r"(?:https?://|www\.)\S+"
+    r"|(?:[\w-]+\.)+(?:com|net|org|mx|se|to|cat|sbs)(?:/\S*)?"
+    r")"
 )
 _RELEASE_NAME_RE = re.compile(
     r"(?i)(?:^|[.\s_-])(?:19|20)\d{2}(?:[.\s_-]|$).*"
@@ -100,12 +103,21 @@ _RELEASE_NAME_RE = re.compile(
 )
 _CREDIT_PREFIX_RE = re.compile(
     r"(?ix)^(?:"
-    r"subtitles?|subtitling|transcription|transcripts?|"
-    r"traduction|traducere|adaptare|adaptation|"
-    r"synchro|synch|sync|relucture|"
-    r"encoded\s+by|re-?encoded\s+by|ripped\s+by|uploaded\s+by|"
-    r"subtitles\s+synced\s+by"
-    r")\b\s*[:\-]?\s*"
+    r"subtitles?\s+(?:by|from|made\s+by|created\s+by|provided\s+by)\b|"
+    r"subtitles?\s*[:\-]\s*|"
+    r"subtitling\s+by\b|"
+    r"(?:re-?)?encoded\s+by\b|"
+    r"ripped\s+by\b|uploaded\s+by\b|"
+    r"(?:transcribed|translated)\s+by\b|"
+    r"translation\s+by\b|adapted\s+by\b|"
+    r"(?:sync(?:ed|hroniz(?:ed|ation))?)\s+by\b|"
+    r"subtitles\s+synced\s+by\b|"
+    r"traducere\s+si\s+adaptare\s*:|"
+    r"(?:transcription|transcripts?|traduction|traducere|adaptare|"
+    r"adaptation|synchro|synch|sync|relucture)\s+by\b|"
+    r"(?:transcription|transcripts?|traduction|traducere|adaptare|"
+    r"adaptation|synchro|synch|sync|relucture)\s*[:\-]\s*"
+    r")"
 )
 _BRAND_RE = re.compile(
     r"(?i)(?:"
@@ -113,7 +125,7 @@ _BRAND_RE = re.compile(
     r"tvsubtitles|iptv\.cat|psarips|allsubs|darkdream|crazy4tv|kotuwa|"
     r"dr\.xj|filthyrichfutures|elder_man|elderman|highcode|"
     r"red\s+bee\s+media|zen_bud"
-    r")"
+    r")(?:\.(?:com|net|org|mx|se|to|cat|sbs))?[.!]?"
 )
 _SRT_TIMING_RE = re.compile(
     r"^\d{1,2}:\d{2}:\d{2}[,.]\d{3}\s*-->\s*\d{1,2}:\d{2}:\d{2}[,.]\d{3}"
@@ -163,22 +175,16 @@ _CLEANUP_RULES = (
     _CleanupRule(re.compile(r"(?i)^watch movies,")),
     _CleanupRule(re.compile(r"(?i)^for best iptv")),
     _CleanupRule(_CREDIT_PREFIX_RE),
-    _CleanupRule(_EMAIL_RE, continuation=True),
-    _CleanupRule(_BRAND_RE),
+    _CleanupRule(_EMAIL_RE, continuation=True, full_line=True),
+    _CleanupRule(_BRAND_RE, continuation=True, full_line=True),
     _CleanupRule(_RELEASE_NAME_RE, continuation=True),
-    _CleanupRule(_URL_RE, max_length=120),
+    _CleanupRule(_URL_RE, continuation=True, full_line=True),
     _CleanupRule(
-        re.compile(r"(?i)(?:https?://|www\.)\S+"),
+        re.compile(r"[A-Z][\w.'’-]*(?:[ ,]+[A-Z][\w.'’-]*){1,3}"),
         direct=False,
         continuation=True,
         full_line=True,
-    ),
-    _CleanupRule(
-        re.compile(r"[A-Z][\w.'’-]*(?:[ ,]+[A-Z][\w.'’-]*)+"),
-        direct=False,
-        continuation=True,
-        full_line=True,
-        max_length=80,
+        max_length=60,
     ),
 )
 

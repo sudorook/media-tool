@@ -703,6 +703,7 @@ Paris, Example Name
             "credit prefix": "Subtitles by Example Translator",
             "email": "person@example.invalid",
             "brand": "OpenSubtitles",
+            "brand domain": "OpenSubtitles.org",
             "release name": (
                 "Example.Ghost.Story.1987.1080p.BluRay.x264.FINAL.REPACK-RELGROUP"
             ),
@@ -715,6 +716,38 @@ Paris, Example Name
                     f"{line}\n"
                 )
                 self.assertEqual(clean_subtitle_text(source, ".srt"), "")
+
+    def test_ambiguous_dialogue_is_preserved(self) -> None:
+        lines = (
+            "Subtitles are ready.",
+            "Sync is off.",
+            "OpenSubtitles is down.",
+            "Traduction is hard.",
+            "Please open https://example.invalid/subtitles before we start.",
+            "Email me at person@example.invalid.",
+            "Synchro. Toujours le même plan.",
+        )
+        cues = "\n\n".join(
+            f"{index}\n00:00:0{index},000 --> 00:00:0{index + 1},000\n{line}"
+            for index, line in enumerate(lines, start=1)
+        )
+
+        cleaned = clean_subtitle_text(cues + "\n", ".srt")
+
+        for line in lines:
+            with self.subTest(line=line):
+                self.assertIn(line, cleaned)
+
+    def test_credit_continuation_requires_a_name_like_line(self) -> None:
+        source = """1
+00:00:01,000 --> 00:00:02,000
+Subtitles by Example Translator
+Example Name, come here.
+"""
+        cleaned = clean_subtitle_text(source, ".srt")
+
+        self.assertNotIn("Subtitles by", cleaned)
+        self.assertIn("Example Name, come here.", cleaned)
 
     def test_credit_continuation_url_is_removed(self) -> None:
         source = """1
