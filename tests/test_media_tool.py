@@ -12,6 +12,7 @@ from pathlib import Path
 
 from media_tool import (
     InvalidFilenameError,
+    LookupError,
     MediaProbeError,
     RenameExecutionError,
     RenameOperation,
@@ -280,6 +281,75 @@ class FilenameNormalizationTests(unittest.TestCase):
         with self.assertRaises(InvalidFilenameError):
             normalize_filename("x264.en.srt")
 
+    def test_provider_title_lookup_preserves_flags_and_version_label(self) -> None:
+        seen: list[str] = []
+
+        def lookup(title: str) -> str:
+            seen.append(title)
+            return "Official: Title (2021)"
+
+        self.assertEqual(
+            normalize_filename(
+                "Movie.2020.1080p.en.srt",
+                title_lookup=lookup,
+            ),
+            "Official: Title (2021).en.srt",
+        )
+        self.assertEqual(
+            normalize_filename(
+                "Movie.2020.1080p.mkv",
+                version_label="1080p 2.0ch",
+                title_lookup=lookup,
+            ),
+            "Official: Title (2021) - 1080p 2.0ch.mkv",
+        )
+        self.assertEqual(seen, ["Movie (2020)", "Movie (2020)"])
+
+    def test_provider_titles_bypass_release_cleanup(self) -> None:
+        self.assertEqual(
+            normalize_filename(
+                "Movie.2020.mkv",
+                title_lookup=lambda title: "Title (Director's Cut) (2021)",
+            ),
+            "Title (Director's Cut) (2021).mkv",
+        )
+        self.assertEqual(
+            normalize_filename(
+                "Show.S01E02.en.srt",
+                is_tv=True,
+                title_lookup=lambda title: (
+                    "Show (2020) S01E02 - Episode Title"
+                ),
+            ),
+            "Show (2020) S01E02 - Episode Title.en.srt",
+        )
+        self.assertEqual(
+            normalize_filename(
+                "Show (2020) S01E02 - Episode Title.mkv",
+                is_tv=True,
+                title_lookup=lambda title: (
+                    "Show (2020) S01E02 - Episode Title"
+                ),
+            ),
+            "Show (2020) S01E02 - Episode Title.mkv",
+        )
+
+    def test_provider_titles_are_sanitized(self) -> None:
+        self.assertEqual(
+            normalize_filename(
+                "Movie.2020.mkv",
+                title_lookup=lambda title: "A / B \\ C",
+            ),
+            "A - B - C.mkv",
+        )
+        for value in ("", "   ", ".", "..", "\x00"):
+            with self.subTest(value=value):
+                with self.assertRaises(InvalidFilenameError):
+                    normalize_filename(
+                        "Movie.2020.mkv",
+                        title_lookup=lambda title, value=value: value,
+                    )
+
 
 class RenamePlanTests(unittest.TestCase):
     def test_rejects_existing_destination_before_rename(self) -> None:
@@ -459,6 +529,47 @@ class RenamePlanTests(unittest.TestCase):
                 [operation.destination.name for operation in plan.operations],
                 ["Example Comedy S29E04.mkv"],
             )
+
+    def test_title_lookup_corrects_companions_consistently(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Movie.2020.1080p.mkv").write_bytes(b"")
+            (root / "Movie.2020.en.srt").write_text("", encoding="utf-8")
+            calls: list[str] = []
+
+            def lookup(title: str) -> str:
+                calls.append(title)
+                return "Official Movie (2021)"
+
+            plan = build_rename_plan(
+                root,
+                labeler=lambda path: "1080p 2.0ch",
+                title_lookup=lookup,
+            )
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(calls, ["Movie (2020)", "Movie (2020)"])
+            self.assertEqual(
+                [operation.destination.name for operation in plan.operations],
+                [
+                    "Official Movie (2021) - 1080p 2.0ch.mkv",
+                    "Official Movie (2021).en.srt",
+                ],
+            )
+
+    def test_lookup_failure_aborts_without_renames(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Movie.2020.mkv"
+            source.write_bytes(b"")
+
+            def lookup(title: str) -> str:
+                raise LookupError("provider unavailable")
+
+            with self.assertRaisesRegex(LookupError, "provider unavailable"):
+                build_rename_plan(root, title_lookup=lookup)
+
+            self.assertTrue(source.exists())
 
     def test_builds_deterministic_plan(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
