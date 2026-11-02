@@ -571,6 +571,127 @@ class RenamePlanTests(unittest.TestCase):
 
             self.assertTrue(source.exists())
 
+    def test_explicit_sources_exclude_unrelated_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            selected = root / "Movie.2020.mkv"
+            unrelated = root / "Other.2020.mkv"
+            selected.write_bytes(b"selected")
+            unrelated.write_bytes(b"unrelated")
+
+            plan = build_rename_plan(root, sources=(selected,))
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(
+                [operation.source.name for operation in plan.operations],
+                [selected.name],
+            )
+            self.assertEqual(selected.read_bytes(), b"selected")
+            self.assertEqual(unrelated.read_bytes(), b"unrelated")
+
+    def test_explicit_sources_keep_collision_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Movie.2020.x264.srt"
+            destination = root / "Movie (2020).srt"
+            source.write_text("source", encoding="utf-8")
+            destination.write_text("destination", encoding="utf-8")
+
+            plan = build_rename_plan(root, sources=(source,))
+
+            self.assertTrue(plan.errors)
+            self.assertEqual(plan.operations, ())
+            self.assertEqual(source.read_text(encoding="utf-8"), "source")
+            self.assertEqual(
+                destination.read_text(encoding="utf-8"),
+                "destination",
+            )
+
+    def test_explicit_unchanged_source_produces_no_operation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Movie (2020).mkv"
+            source.write_bytes(b"")
+
+            plan = build_rename_plan(root, sources=(source,))
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(plan.operations, ())
+
+    def test_recursive_sources_allow_same_name_in_different_directories(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = root / "Season 1" / "Movie.2020.srt"
+            second = root / "Season 2" / "Movie.2020.srt"
+            for path in (first, second):
+                path.parent.mkdir()
+                path.write_text("", encoding="utf-8")
+
+            plan = build_rename_plan(root, sources=(second, first))
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(
+                [
+                    operation.destination.relative_to(root).as_posix()
+                    for operation in plan.operations
+                ],
+                [
+                    "Season 1/Movie (2020).srt",
+                    "Season 2/Movie (2020).srt",
+                ],
+            )
+
+    def test_recursive_sources_are_ordered_by_parent_and_name(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = (
+                root / "Season 2" / "B.2020.srt",
+                root / "Season 1" / "B.2020.srt",
+                root / "Season 1" / "A.2020.srt",
+            )
+            for path in paths:
+                path.parent.mkdir(exist_ok=True)
+                path.write_text("", encoding="utf-8")
+
+            plan = build_rename_plan(root, sources=reversed(paths))
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(
+                [
+                    (operation.source.parent.name, operation.source.name)
+                    for operation in plan.operations
+                ],
+                [
+                    ("Season 1", "A.2020.srt"),
+                    ("Season 1", "B.2020.srt"),
+                    ("Season 2", "B.2020.srt"),
+                ],
+            )
+
+    def test_renames_vobsub_pair_together(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subtitle = root / "Movie.2020.en.sub"
+            index = root / "Movie.2020.en.idx"
+            subtitle.write_bytes(b"subtitle")
+            index.write_text("index", encoding="utf-8")
+
+            plan = build_rename_plan(root)
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(
+                [
+                    (operation.source.name, operation.destination.name)
+                    for operation in plan.operations
+                ],
+                [
+                    ("Movie.2020.en.idx", "Movie (2020).en.idx"),
+                    ("Movie.2020.en.sub", "Movie (2020).en.sub"),
+                ],
+            )
+
     def test_builds_deterministic_plan(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

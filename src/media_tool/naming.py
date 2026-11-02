@@ -52,6 +52,7 @@ AUDIO_EXTENSIONS = frozenset(
 SUBTITLE_EXTENSIONS = frozenset(
     {
         ".ass",
+        ".idx",
         ".smi",
         ".srt",
         ".ssa",
@@ -439,7 +440,7 @@ def _has_identity_anchor(value: str) -> bool:
     return False
 
 
-def _is_extra_media(filename: str) -> bool:
+def is_extra_media(filename: str) -> bool:
     tokens = _tokenize(Path(filename).stem)
     if not tokens:
         return False
@@ -468,7 +469,7 @@ def _is_extra_media(filename: str) -> bool:
     return any(sequence in joined_keys for sequence in _EXTRA_TAG_SEQUENCES)
 
 
-def _strip_version_label(stem: str) -> str:
+def strip_version_label(stem: str) -> str:
     match = _VERSION_SUFFIX_RE.search(stem)
     return stem[: match.start()] if match is not None else stem
 
@@ -894,7 +895,7 @@ def normalize_filename(
     suffix = path.suffix
     stem = path.stem
     if kind is MediaKind.VIDEO and version_label is not None:
-        stem = _strip_version_label(stem)
+        stem = strip_version_label(stem)
 
     if kind is MediaKind.SUBTITLE:
         metadata = parse_subtitle_metadata(stem)
@@ -941,21 +942,30 @@ def build_rename_plan(
     labeler: Callable[[Path], str] | None = None,
     is_tv: bool = False,
     title_lookup: Callable[[str], str] | None = None,
+    sources: Iterable[Path] | None = None,
 ) -> RenamePlan:
-    """Validate all current-directory renames before anything is moved."""
+    """Validate selected renames before anything is moved."""
 
     candidates: list[RenameOperation] = []
     errors: list[str] = []
     destinations: dict[str, Path] = {}
+    selected = (
+        sorted(directory.iterdir(), key=lambda path: path.name)
+        if sources is None
+        else sorted(
+            sources,
+            key=lambda path: (str(path.parent), path.name),
+        )
+    )
 
-    for source in sorted(directory.iterdir(), key=lambda path: path.name):
+    for source in selected:
         if not source.is_file() or source.name.startswith("."):
             continue
 
         kind = classify_media(source.name)
         if kind is None:
             continue
-        if _is_extra_media(source.name):
+        if is_extra_media(source.name):
             continue
 
         try:
@@ -983,7 +993,7 @@ def build_rename_plan(
             )
             continue
 
-        key = destination.name.casefold()
+        key = str(destination).casefold()
         previous = destinations.get(key)
         if previous is not None:
             errors.append(

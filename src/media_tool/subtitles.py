@@ -241,6 +241,7 @@ class EmbedOptions:
     force: bool = False
     no_default: bool = False
     default_language: str = "eng"
+    strict_directory_matches: bool = False
 
 
 @dataclass(frozen=True)
@@ -398,10 +399,29 @@ def _index_for_subtitle(path: Path, entries: dict[str, Path]) -> Path | None:
     return entries.get(path.with_suffix(".idx").name.casefold())
 
 
+def _matched_video_base(
+    stem: str,
+    bases: set[str],
+) -> str | None:
+    for base in sorted(bases, key=len, reverse=True):
+        if stem.casefold() == base.casefold():
+            return base
+        prefix = stem[: len(base)]
+        remainder = stem[len(base) :]
+        if (
+            prefix.casefold() == base.casefold()
+            and remainder
+            and remainder[0] in " ._-"
+        ):
+            return base
+    return None
+
+
 def discover_subtitles(
     video: str | Path,
     *,
     default_language: LanguageTag,
+    strict_directories: bool = False,
 ) -> tuple[tuple[SubtitleCandidate, ...], tuple[str, ...]]:
     """Find external subtitles associated with ``video`` without recursion."""
 
@@ -417,20 +437,7 @@ def discover_subtitles(
         if suffix not in _SUBTITLE_SUFFIXES or suffix == ".idx":
             continue
 
-        matched_base = None
-        for base in sorted(bases, key=len, reverse=True):
-            if entry.stem.casefold() == base.casefold():
-                matched_base = base
-                break
-            prefix = entry.stem[: len(base)]
-            remainder = entry.stem[len(base) :]
-            if (
-                prefix.casefold() == base.casefold()
-                and remainder
-                and remainder[0] in " ._-"
-            ):
-                matched_base = base
-                break
+        matched_base = _matched_video_base(entry.stem, bases)
         if matched_base is None:
             continue
 
@@ -459,12 +466,33 @@ def discover_subtitles(
             suffix = entry.suffix.casefold()
             if suffix not in _SUBTITLE_SUFFIXES or suffix == ".idx":
                 continue
-            candidate = _subtitle_candidate(
-                entry,
-                index_path=_index_for_subtitle(entry, child_entries),
-                stem_value=entry.stem,
-                strict=False,
-            )
+            if strict_directories:
+                matched_base = _matched_video_base(entry.stem, bases)
+                if matched_base is None:
+                    continue
+                if entry.stem.casefold() == matched_base.casefold():
+                    candidate = SubtitleCandidate(
+                        path=entry,
+                        index_path=_index_for_subtitle(entry, child_entries),
+                        language=None,
+                        flags=(),
+                    )
+                else:
+                    candidate = _subtitle_candidate(
+                        entry,
+                        index_path=_index_for_subtitle(entry, child_entries),
+                        stem_value=entry.stem[len(matched_base) :].lstrip(
+                            " ._-"
+                        ),
+                        strict=True,
+                    )
+            else:
+                candidate = _subtitle_candidate(
+                    entry,
+                    index_path=_index_for_subtitle(entry, child_entries),
+                    stem_value=entry.stem,
+                    strict=False,
+                )
             if candidate is not None:
                 candidates.append(candidate)
 
@@ -651,6 +679,7 @@ def build_embed_plan(
         candidates, discovery_warnings = discover_subtitles(
             video_path,
             default_language=default_language,
+            strict_directories=options.strict_directory_matches,
         )
     except OSError as error:
         return EmbedPlan(

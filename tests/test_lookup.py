@@ -17,7 +17,7 @@ import urllib.request
 from email.message import Message
 from pathlib import Path
 from typing import Any, Callable
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from media_tool.lookup import (
     HttpClient,
@@ -131,6 +131,42 @@ class QueryTests(unittest.TestCase):
                 season=1,
                 episode=2,
                 episode_title="Episode Title",
+            ),
+        )
+
+    def test_parses_offline_tv_episode_titles(self) -> None:
+        cases = {
+            "Example Series S04E01 Home": (1, "Home"),
+            "Example Series S04E03 Example Talent": (
+                3,
+                "Example Talent",
+            ),
+        }
+        for value, (episode, episode_title) in cases.items():
+            with self.subTest(value=value):
+                self.assertEqual(
+                    parse_cleaned_title(value, "tv"),
+                    LookupQuery(
+                        media_type="tv",
+                        title="Example Series",
+                        season=4,
+                        episode=episode,
+                        episode_title=episode_title,
+                    ),
+                )
+
+        self.assertEqual(
+            parse_cleaned_title(
+                "Example Series (2020) S04E01 Home",
+                "tv",
+            ),
+            LookupQuery(
+                media_type="tv",
+                title="Example Series",
+                year=2020,
+                season=4,
+                episode=1,
+                episode_title="Home",
             ),
         )
 
@@ -291,6 +327,64 @@ class TvdbTests(unittest.TestCase):
         })
         self.assertEqual(result.display_title, "Example Drama (2008) S01E01 - Pilot")
 
+    def test_reuses_series_and_season_responses(self) -> None:
+        http = FakeHttp()
+        calls = {"series": 0, "episodes": 0}
+
+        def handler(url, headers):
+            path = urllib.parse.urlsplit(url).path
+            if path == "/v4/login":
+                return {"data": {"token": "jwt"}}
+            if path == "/v4/series/90001/extended":
+                calls["series"] += 1
+                return {"data": {"name": "Example Drama", "year": "2008"}}
+            if path == "/v4/series/90001/episodes/default":
+                calls["episodes"] += 1
+                season = int(
+                    urllib.parse.parse_qs(
+                        urllib.parse.urlsplit(url).query
+                    )["season"][0]
+                )
+                return {
+                    "data": {
+                        "episodes": [
+                            {
+                                "seasonNumber": season,
+                                "number": 1,
+                                "name": f"Season {season}",
+                            },
+                            {
+                                "seasonNumber": season,
+                                "number": 2,
+                                "name": f"Season {season} Episode 2",
+                            },
+                        ]
+                    }
+                }
+            raise AssertionError(path)
+
+        http.json_handler = handler
+        provider = TvdbProvider(api_key="key", http=http)
+        match = ProviderMatch("tvdb", "90001", "Example Drama", 2008)
+
+        first = provider.details(
+            match,
+            LookupQuery("tv", "Example Drama", season=1, episode=1),
+        )
+        second = provider.details(
+            match,
+            LookupQuery("tv", "Example Drama", season=1, episode=2),
+        )
+        third = provider.details(
+            match,
+            LookupQuery("tv", "Example Drama", season=2, episode=1),
+        )
+
+        self.assertEqual(first.episode_title, "Season 1")
+        self.assertEqual(second.episode_title, "Season 1 Episode 2")
+        self.assertEqual(third.episode_title, "Season 2")
+        self.assertEqual(calls, {"series": 1, "episodes": 2})
+
     def test_reauthenticates_once_after_401(self) -> None:
         http = FakeHttp()
         calls = {"count": 0}
@@ -358,6 +452,85 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(
             service.resolve(LookupQuery("movie", "Movie", year=2000)),
             self.make_result(),
+        )
+
+    def test_series_search_and_selection_are_reused_for_episodes(self) -> None:
+        matches = (
+            ProviderMatch("tvdb", "1", "Show", 2019),
+            ProviderMatch("tvdb", "2", "Show", 2020),
+        )
+        provider = FakeProvider(
+            "tvdb",
+            matches=matches,
+            result=LookupResult(
+                "tvdb",
+                "2",
+                "tv",
+                "Show",
+                2020,
+                season=1,
+                episode=1,
+                episode_title="Pilot",
+            ),
+        )
+        selector = Mock(return_value=matches[1])
+        service = LookupService(
+            "tv",
+            provider=provider,
+            provider_name="tvdb",
+            selector=selector,
+        )
+
+        first = service.resolve(
+            LookupQuery("tv", "Show", year=2021, season=1, episode=1)
+        )
+        second = service.resolve(
+            LookupQuery("tv", "Show", year=2021, season=1, episode=2)
+        )
+        third = service.resolve(
+            LookupQuery("tv", "Show", year=2021, season=2, episode=1)
+        )
+
+        self.assertEqual(first, second)
+        self.assertEqual(first, third)
+        self.assertEqual(len(provider.queries), 1)
+        self.assertEqual(len(provider.details_calls), 3)
+        selector.assert_called_once_with(matches)
+
+    def test_different_series_use_separate_searches(self) -> None:
+        matches = (
+            ProviderMatch("tvdb", "1", "Show", 2020),
+            ProviderMatch("tvdb", "2", "Other", 2020),
+        )
+        provider = FakeProvider(
+            "tvdb",
+            matches=matches,
+            result=LookupResult(
+                "tvdb",
+                "1",
+                "tv",
+                "Show",
+                2020,
+                season=1,
+                episode=1,
+                episode_title="Pilot",
+            ),
+        )
+        service = LookupService(
+            "tv",
+            provider=provider,
+            provider_name="tvdb",
+        )
+
+        service.resolve(LookupQuery("tv", "Show", year=2020, season=1, episode=1))
+        service.resolve(
+            LookupQuery("tv", "Other", year=2020, season=1, episode=1)
+        )
+
+        self.assertEqual(len(provider.queries), 2)
+        self.assertEqual(
+            [match.identifier for match, _ in provider.details_calls],
+            ["1", "2"],
         )
 
     def test_separate_services_do_not_reuse_selections(self) -> None:

@@ -32,7 +32,7 @@ _TVDB_NON_CONTENT_SLUGS = frozenset({"create"})
 _EPISODE_RE = re.compile(
     r"(?P<title>.+?)(?: \((?P<year>\d{4})\))? "
     r"(?P<code>S(?P<season>\d{2,})E(?P<episode>\d{2,}))"
-    r"(?: - (?P<episode_title>.+))?",
+    r"(?: (?:- )?(?P<episode_title>.+))?",
     re.IGNORECASE,
 )
 _MOVIE_YEAR_RE = re.compile(r"(?P<title>.+) \((?P<year>\d{4})\)")
@@ -501,6 +501,11 @@ class TvdbProvider(Provider):
         self.pin = pin
         self.http = http or HttpClient()
         self._token: str | None = None
+        self._series_details: dict[str, Mapping[str, Any]] = {}
+        self._season_episodes: dict[
+            tuple[str, int],
+            tuple[Mapping[str, Any], ...],
+        ] = {}
 
     @property
     def configured(self) -> bool:
@@ -591,31 +596,45 @@ class TvdbProvider(Provider):
             raise LookupError("TVDB lookup supports TV series only")
         if query.season is None or query.episode is None:
             raise LookupError("TV lookup requires a season and episode")
-        series = _require_object(
-            self._json(
-                f"/series/{match.identifier}/extended",
-                {"short": "true"},
-            ),
-            "TVDB series response",
-        )
-        data = _require_object(series.get("data"), "TVDB series data")
-        payload = _require_object(
-            self._json(
-                f"/series/{match.identifier}/episodes/default",
-                {"page": 0, "season": query.season},
-            ),
-            "TVDB episode response",
-        )
-        episode_data = _require_object(
-            payload.get("data"),
-            "TVDB episode data",
-        )
-        episodes = _require_list(
-            episode_data.get("episodes"),
-            "TVDB episodes",
-        )
-        for raw in episodes:
-            episode = _require_object(raw, "TVDB episode")
+        series_data = self._series_details.get(match.identifier)
+        if series_data is None:
+            series = _require_object(
+                self._json(
+                    f"/series/{match.identifier}/extended",
+                    {"short": "true"},
+                ),
+                "TVDB series response",
+            )
+            series_data = _require_object(
+                series.get("data"),
+                "TVDB series data",
+            )
+            self._series_details[match.identifier] = series_data
+
+        season_key = (match.identifier, query.season)
+        episodes = self._season_episodes.get(season_key)
+        if episodes is None:
+            payload = _require_object(
+                self._json(
+                    f"/series/{match.identifier}/episodes/default",
+                    {"page": 0, "season": query.season},
+                ),
+                "TVDB episode response",
+            )
+            episode_data = _require_object(
+                payload.get("data"),
+                "TVDB episode data",
+            )
+            episodes = tuple(
+                _require_object(raw, "TVDB episode")
+                for raw in _require_list(
+                    episode_data.get("episodes"),
+                    "TVDB episodes",
+                )
+            )
+            self._season_episodes[season_key] = episodes
+
+        for episode in episodes:
             number = _optional_int(
                 episode.get("number"),
                 "TVDB episode number",
@@ -632,8 +651,11 @@ class TvdbProvider(Provider):
                 provider=self.name,
                 identifier=match.identifier,
                 media_type="tv",
-                title=_provider_title(data.get("name"), "TVDB series title"),
-                year=_year(data.get("year"), "TVDB series year"),
+                title=_provider_title(
+                    series_data.get("name"),
+                    "TVDB series title",
+                ),
+                year=_year(series_data.get("year"), "TVDB series year"),
                 season=query.season,
                 episode=query.episode,
                 episode_title=_provider_title(
@@ -1000,6 +1022,18 @@ class PublicPageProvider(Provider):
         return None
 
 
+def _search_key(provider: str, query: LookupQuery) -> str:
+    return json.dumps(
+        [
+            provider,
+            query.media_type,
+            query.title.casefold(),
+            query.year,
+        ],
+        separators=(",", ":"),
+    )
+
+
 def _select_match(
     query: LookupQuery,
     matches: Sequence[ProviderMatch],
@@ -1052,6 +1086,8 @@ class LookupService:
         self.selector = selector
         self.configuration_error = configuration_error
         self._resolved: dict[str, LookupResult] = {}
+        self._matches: dict[str, tuple[ProviderMatch, ...]] = {}
+        self._selections: dict[str, ProviderMatch] = {}
 
     def resolve_title(self, cleaned_title: str) -> str:
         query = parse_cleaned_title(cleaned_title, self.media_type)
@@ -1078,17 +1114,24 @@ class LookupService:
             )
 
         for provider in attempts:
-            try:
-                matches = provider.search(query)
-            except LookupError as error:
-                errors.append(str(error))
-                continue
+            search_key = _search_key(provider.name, query)
+            matches = self._matches.get(search_key)
+            if matches is None:
+                try:
+                    matches = provider.search(query)
+                except LookupError as error:
+                    errors.append(str(error))
+                    continue
+                self._matches[search_key] = matches
             if not matches:
                 errors.append(
                     f"{provider.name} has no match for {query.title!r}"
                 )
                 continue
-            selected = _select_match(query, matches, self.selector)
+            selected = self._selections.get(search_key)
+            if selected is None:
+                selected = _select_match(query, matches, self.selector)
+                self._selections[search_key] = selected
             try:
                 result = provider.details(selected, query)
             except LookupError as error:

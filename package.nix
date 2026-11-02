@@ -20,6 +20,7 @@ python3Packages.buildPythonApplication {
       ./tests/test_media_tool.py
       ./tests/test_metadata.py
       ./tests/test_metadata_cli.py
+      ./tests/test_prepare.py
       ./tests/test_probe.py
       ./tests/test_subtitles.py
       ./tests/test_subtitles_cli.py

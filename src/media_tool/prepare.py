@@ -1,0 +1,148 @@
+# SPDX-FileCopyrightText: 2026 sudorook <daemon@nullcodon.com>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Shared target resolution for rename and prepare workflows."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from .naming import (
+    MediaKind,
+    classify_media,
+    is_extra_media,
+    strip_version_label,
+)
+
+_PREPARE_VIDEO_CONTAINERS = frozenset({".avi", ".m4v", ".mkv", ".mp4"})
+
+
+class PrepareError(ValueError):
+    """Raised when a rename or prepare target cannot be used safely."""
+
+
+@dataclass(frozen=True)
+class MediaTarget:
+    """Resolved recursive target paths for a media workflow."""
+
+    root: Path
+    videos: tuple[Path, ...]
+    sources: tuple[Path, ...]
+
+
+def _visible_files(directory: Path) -> tuple[Path, ...]:
+    return tuple(
+        sorted(
+            (
+                entry
+                for entry in directory.iterdir()
+                if entry.is_file() and not entry.name.startswith(".")
+            ),
+            key=lambda path: path.name,
+        )
+    )
+
+
+def _visible_tree_files(directory: Path) -> tuple[Path, ...]:
+    files: list[Path] = []
+    for current, dirnames, filenames in os.walk(directory, followlinks=False):
+        current_path = Path(current)
+        dirnames[:] = sorted(
+            name
+            for name in dirnames
+            if not name.startswith(".")
+            and not (current_path / name).is_symlink()
+        )
+        for name in sorted(filenames):
+            if name.startswith("."):
+                continue
+            path = current_path / name
+            if path.is_file():
+                files.append(path)
+    return tuple(
+        sorted(
+            files,
+            key=lambda path: (
+                str(path.parent.relative_to(directory)),
+                path.name,
+            ),
+        )
+    )
+
+
+def _primary_videos(sources: tuple[Path, ...]) -> tuple[Path, ...]:
+    return tuple(
+        source
+        for source in sources
+        if classify_media(source.name) is MediaKind.VIDEO
+        and not is_extra_media(source.name)
+    )
+
+
+def _matches_base(stem: str, base: str) -> bool:
+    if stem.casefold() == base.casefold():
+        return True
+    prefix = stem[: len(base)]
+    remainder = stem[len(base) :]
+    return (
+        prefix.casefold() == base.casefold()
+        and bool(remainder)
+        and remainder[0] in " ._-"
+    )
+
+
+def resolve_media_target(target: str | Path | None = None) -> MediaTarget:
+    """Resolve cwd, a directory tree, or one video and its companions."""
+
+    path = Path.cwd() if target is None else Path(target)
+    path = path.resolve()
+    if not path.exists():
+        raise PrepareError(f"target does not exist: {path}")
+
+    if path.is_dir():
+        sources = _visible_tree_files(path)
+        return MediaTarget(
+            root=path,
+            videos=_primary_videos(sources),
+            sources=sources,
+        )
+
+    if not path.is_file():
+        raise PrepareError(f"target is not a file or directory: {path}")
+    if classify_media(path.name) is not MediaKind.VIDEO:
+        raise PrepareError(f"target is not a supported video: {path.name!r}")
+    if is_extra_media(path.name):
+        raise PrepareError(f"target is an extra: {path.name!r}")
+
+    base = strip_version_label(path.stem)
+    companions = [
+        entry
+        for entry in _visible_files(path.parent)
+        if entry != path
+        and not is_extra_media(entry.name)
+        and classify_media(entry.name) in {MediaKind.AUDIO, MediaKind.SUBTITLE}
+        and _matches_base(entry.stem, base)
+    ]
+    sources = tuple(sorted([path, *companions], key=lambda item: item.name))
+    return MediaTarget(root=path.parent, videos=(path,), sources=sources)
+
+
+def resolve_prepare_target(target: str | Path | None = None) -> MediaTarget:
+    """Resolve a target and require containers supported by both remux stages."""
+
+    media_target = resolve_media_target(target)
+    unsupported = [
+        video
+        for video in media_target.videos
+        if video.suffix.casefold() not in _PREPARE_VIDEO_CONTAINERS
+    ]
+    if unsupported:
+        names = ", ".join(repr(video.name) for video in unsupported)
+        raise PrepareError(
+            f"unsupported prepare container for {names}; "
+            "supported containers are .avi, .m4v, .mkv, and .mp4"
+        )
+    return media_target

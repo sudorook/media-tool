@@ -234,6 +234,40 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(parsed["SW-fra-titles.srt"], ("fr", "fra", ()))
             self.assertEqual(parsed["SW-fra-alien-35mm.srt"], ("fr", "fra", ()))
 
+    def test_strict_directories_match_only_the_supplied_video(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Show.S01E02.mkv"
+            video.write_bytes(b"")
+            subs = root / "Subs"
+            subs.mkdir()
+            names = (
+                "Show.S01E01.en.srt",
+                "Show.S01E02.en.srt",
+                "Show.S01E02.pt-BR.srt",
+            )
+            for name in names:
+                (subs / name).write_bytes(b"")
+
+            legacy, _ = discover_subtitles(
+                video,
+                default_language=resolve_language("eng"),
+            )
+            strict, _ = discover_subtitles(
+                video,
+                default_language=resolve_language("eng"),
+                strict_directories=True,
+            )
+
+            self.assertEqual(
+                [candidate.path.name for candidate in legacy],
+                list(names),
+            )
+            self.assertEqual(
+                [candidate.path.name for candidate in strict],
+                ["Show.S01E02.en.srt", "Show.S01E02.pt-BR.srt"],
+            )
+
     def test_unknown_language_uses_default_with_warning(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

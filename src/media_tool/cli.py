@@ -23,6 +23,7 @@ from .naming import (
     build_rename_plan,
     execute_rename_plan,
 )
+from .prepare import PrepareError, resolve_media_target
 from .probe import format_version_label, probe_media
 
 
@@ -73,7 +74,7 @@ def _lookup_service(
 def _parser(prog: str = "vidname-cleanup") -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=prog,
-        description="Normalize media filenames in the current directory.",
+        description="Normalize media filenames in the current directory tree.",
     )
     parser.add_argument(
         "--type",
@@ -100,6 +101,12 @@ def _parser(prog: str = "vidname-cleanup") -> argparse.ArgumentParser:
         action="store_true",
         help="try static public provider pages when the API is unavailable",
     )
+    parser.add_argument(
+        "target",
+        nargs="?",
+        type=Path,
+        help="directory tree or video to process; defaults to the current directory",
+    )
     return parser
 
 
@@ -124,6 +131,12 @@ def main(
     ):
         parser.error("--provider tvdb supports --type tv only")
 
+    try:
+        target = resolve_media_target(arguments.target)
+    except (OSError, PrepareError) as error:
+        print(f"error: cannot resolve target: {error}", file=sys.stderr)
+        return 1
+
     labeler = (
         _movie_version_label if arguments.media_type == "movie" else None
     )
@@ -142,10 +155,11 @@ def main(
 
     try:
         plan = build_rename_plan(
-            Path.cwd(),
+            target.root,
             labeler=labeler,
             is_tv=arguments.media_type == "tv",
             title_lookup=title_lookup,
+            sources=target.sources,
         )
     except OSError as error:
         print(f"error: cannot scan current directory: {error}", file=sys.stderr)

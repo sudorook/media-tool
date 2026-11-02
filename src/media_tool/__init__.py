@@ -19,9 +19,11 @@ from .naming import (
     classify_media,
     cleanup_title,
     execute_rename_plan,
+    is_extra_media,
     normalize_filename,
     parse_subtitle_metadata,
     resolve_language,
+    strip_version_label,
 )
 from .lookup import (
     HttpClient,
@@ -63,6 +65,12 @@ from .probe import (
     format_version_label,
     probe_media,
 )
+from .prepare import (
+    MediaTarget,
+    PrepareError,
+    resolve_media_target,
+    resolve_prepare_target,
+)
 from .subtitles import (
     EmbedOptions,
     EmbedPlan,
@@ -100,10 +108,12 @@ __all__ = [
     "MediaKind",
     "MediaMetadata",
     "MediaProbeError",
+    "MediaTarget",
     "MediaType",
     "MetadataError",
     "MetadataExecutionError",
     "PreparedSubtitleSource",
+    "PrepareError",
     "Provider",
     "ProviderMatch",
     "ProviderName",
@@ -141,9 +151,13 @@ __all__ = [
     "execute_rename_plan",
     "execute_strip_plan",
     "format_version_label",
+    "is_extra_media",
     "normalize_filename",
     "parse_cleaned_title",
     "parse_subtitle_metadata",
     "probe_media",
     "resolve_language",
+    "resolve_media_target",
+    "resolve_prepare_target",
+    "strip_version_label",
 ]

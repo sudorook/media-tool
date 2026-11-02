@@ -1,0 +1,264 @@
+# SPDX-FileCopyrightText: 2026 sudorook <daemon@nullcodon.com>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Unit tests for non-recursive rename and prepare target resolution."""
+
+from __future__ import annotations
+
+import re
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from media_tool.prepare import (
+    PrepareError,
+    resolve_media_target,
+    resolve_prepare_target,
+)
+
+
+def write_files(root: Path, *names: str) -> None:
+    for name in names:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"")
+
+
+class CurrentDirectoryTests(unittest.TestCase):
+    def test_default_target_uses_visible_directory_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_files(
+                root,
+                "Show.S01E01.mkv",
+                "Show.S01E01.en.srt",
+                "notes.txt",
+                ".hidden.mkv",
+                "nested/Other.S01E01.mkv",
+                "nested/Other.S01E01.en.srt",
+                ".hidden-dir/Hidden.S01E01.mkv",
+            )
+
+            with patch("media_tool.prepare.Path.cwd", return_value=root):
+                target = resolve_media_target()
+
+            self.assertEqual(target.root, root.resolve())
+            self.assertEqual(
+                [path.name for path in target.videos],
+                ["Show.S01E01.mkv", "Other.S01E01.mkv"],
+            )
+            self.assertEqual(
+                {path.name for path in target.sources},
+                {
+                    "Show.S01E01.mkv",
+                    "Show.S01E01.en.srt",
+                    "notes.txt",
+                    "Other.S01E01.mkv",
+                    "Other.S01E01.en.srt",
+                },
+            )
+
+    def test_directory_target_is_recursive(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            library = parent / "library"
+            write_files(
+                library,
+                "Movie.2020.mkv",
+                "Movie.2020.en.srt",
+                "nested/Other.2020.mkv",
+                "nested/Other.2020.en.srt",
+                ".hidden/Hidden.2020.mkv",
+            )
+
+            target = resolve_media_target(library)
+
+            self.assertEqual(target.root, library.resolve())
+            self.assertEqual(
+                {path.name for path in target.sources},
+                {
+                    "Movie.2020.mkv",
+                    "Movie.2020.en.srt",
+                    "Other.2020.mkv",
+                    "Other.2020.en.srt",
+                },
+            )
+            self.assertEqual(
+                [path.name for path in target.videos],
+                ["Movie.2020.mkv", "Other.2020.mkv"],
+            )
+
+    def test_multi_season_tree_selects_episodes_but_not_extras(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_files(
+                root,
+                "Sample.mkv",
+                "Season 1/Example Series S01E01 Home.mkv",
+                "Season 1/Example Series S01E01 Home ENG.srt",
+                "Season 2/Example Series S02E01 Example Return.mkv",
+                "Season 2/Example Series S02E01 Example Return POR.srt",
+            )
+
+            target = resolve_media_target(root)
+
+            self.assertEqual(
+                [
+                    (path.parent.name, path.name)
+                    for path in target.videos
+                ],
+                [
+                    ("Season 1", "Example Series S01E01 Home.mkv"),
+                    ("Season 2", "Example Series S02E01 Example Return.mkv"),
+                ],
+            )
+            self.assertNotIn(
+                "Sample.mkv",
+                {path.name for path in target.videos},
+            )
+            self.assertIn(
+                "Example Series S02E01 Example Return POR.srt",
+                {path.name for path in target.sources},
+            )
+
+
+class SingleVideoTests(unittest.TestCase):
+    def test_includes_only_matching_companions(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_files(
+                root,
+                "Movie (2020) - 1080p 5.1ch.mkv",
+                "Movie (2020).en.srt",
+                "Movie (2020).en.idx",
+                "Movie (2020).eng.flac",
+                "Movie (2020) featurette.mkv",
+                "Movie (2020) featurette.en.srt",
+                "Other (2020).mkv",
+                "Other (2020).en.srt",
+                "notes.txt",
+            )
+            target_path = root / "Movie (2020) - 1080p 5.1ch.mkv"
+
+            target = resolve_media_target(target_path)
+
+            self.assertEqual(target.videos, (target_path.resolve(),))
+            self.assertEqual(
+                [path.name for path in target.sources],
+                [
+                    "Movie (2020) - 1080p 5.1ch.mkv",
+                    "Movie (2020).en.idx",
+                    "Movie (2020).en.srt",
+                    "Movie (2020).eng.flac",
+                ],
+            )
+
+    def test_already_normalized_video_is_still_a_target(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie (2020).mkv"
+            video.write_bytes(b"")
+
+            target = resolve_media_target(video)
+
+            self.assertEqual(target.videos, (video.resolve(),))
+            self.assertEqual(target.sources, (video.resolve(),))
+
+    def test_episode_scope_excludes_other_episodes_and_prefix_collisions(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_files(
+                root,
+                "Show S01E01.mkv",
+                "Show S01E01.en.srt",
+                "Show S01E02.mkv",
+                "Show S01E02.en.srt",
+                "Show S01E010.en.srt",
+            )
+            target_path = root / "Show S01E02.mkv"
+
+            target = resolve_media_target(target_path)
+
+            self.assertEqual(
+                [path.name for path in target.sources],
+                ["Show S01E02.en.srt", "Show S01E02.mkv"],
+            )
+
+    def test_rejects_non_video_and_extra_targets(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            notes = root / "notes.txt"
+            extra = root / "Movie.2020.sample.mkv"
+            notes.write_text("notes", encoding="utf-8")
+            extra.write_bytes(b"")
+
+            with self.assertRaisesRegex(PrepareError, "supported video"):
+                resolve_media_target(notes)
+            with self.assertRaisesRegex(PrepareError, "extra"):
+                resolve_media_target(extra)
+            with self.assertRaisesRegex(PrepareError, "does not exist"):
+                resolve_media_target(root / "missing.mkv")
+
+
+class PrepareContainerTests(unittest.TestCase):
+    def test_rename_accepts_more_containers_than_prepare(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.2020.webm"
+            video.write_bytes(b"")
+
+            target = resolve_media_target(video)
+            self.assertEqual(target.videos, (video.resolve(),))
+            with self.assertRaisesRegex(PrepareError, "unsupported prepare"):
+                resolve_prepare_target(video)
+
+    def test_prepare_rejects_unsupported_directory_video(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_files(
+                root,
+                "Good.2020.mkv",
+                "Extra.2020.sample.mov",
+            )
+
+            target = resolve_prepare_target(root)
+            self.assertEqual(
+                [path.name for path in target.videos],
+                ["Good.2020.mkv"],
+            )
+
+        for unsupported in ("Bad.2020.mov", "Bad.2020.webm"):
+            with self.subTest(unsupported=unsupported):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    write_files(
+                        root,
+                        "Season 1/Good.2020.mkv",
+                        "Season 1/Extra.2020.sample.webm",
+                        f"Season 2/{unsupported}",
+                    )
+                    with self.assertRaisesRegex(
+                        PrepareError,
+                        re.escape(unsupported),
+                    ):
+                        resolve_prepare_target(root)
+
+    def test_prepare_accepts_supported_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_files(root, "Movie.2020.mkv", "Movie.2020.avi")
+
+            target = resolve_prepare_target(root)
+
+            self.assertEqual(
+                [path.name for path in target.videos],
+                ["Movie.2020.avi", "Movie.2020.mkv"],
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
