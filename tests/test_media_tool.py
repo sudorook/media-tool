@@ -325,6 +325,17 @@ class FilenameNormalizationTests(unittest.TestCase):
         )
         self.assertEqual(seen, ["Movie (2020)", "Movie (2020)"])
 
+    def test_canonical_episode_separators_are_idempotent(self) -> None:
+        self.assert_normalizes(
+            "Show (2020) S01E02 - Episode Title.mkv",
+            "Show (2020) S01E02 - Episode Title.mkv",
+            is_tv=True,
+        )
+        self.assert_normalizes(
+            "Example-Man.2020.mkv",
+            "Example-Man (2020).mkv",
+        )
+
     def test_provider_titles_bypass_release_cleanup(self) -> None:
         self.assertEqual(
             normalize_filename(
@@ -620,6 +631,38 @@ class RenamePlanTests(unittest.TestCase):
             self.assertEqual(
                 [operation.destination.name for operation in plan.operations],
                 ["Example Comedy S29E04.mkv"],
+            )
+
+    def test_tv_language_only_subtitles_follow_unique_video(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subs = root / "Subs"
+            subs.mkdir()
+            video = root / "Show.S01E01.mkv"
+            subtitle = subs / "ENG.srt"
+            video.write_bytes(b"")
+            subtitle.write_bytes(b"")
+            calls: list[str] = []
+
+            def lookup(title: str) -> str:
+                calls.append(title)
+                return "Show (2020) S01E01 - Pilot"
+
+            plan = build_rename_plan(
+                root,
+                is_tv=True,
+                sources=(video, subtitle),
+                title_lookup=lookup,
+            )
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(calls, ["Show S01E01"])
+            self.assertEqual(
+                [operation.destination.name for operation in plan.operations],
+                [
+                    "Show (2020) S01E01 - Pilot.mkv",
+                    "Show (2020) S01E01 - Pilot.en.srt",
+                ],
             )
 
     def test_title_lookup_corrects_companions_consistently(self) -> None:

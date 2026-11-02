@@ -711,7 +711,7 @@ def _release_cut(tokens: tuple[_Token, ...], anchor_end: int) -> int:
 
 def _render_gap(gap: str) -> str:
     if "-" in gap:
-        return "-" if gap.strip() == "-" else " - "
+        return "-" if gap == "-" else " - "
     return " "
 
 
@@ -1003,6 +1003,59 @@ def normalize_filename(
     return normalized.name if normalized is not None else None
 
 
+def _language_only_subtitle_companions(
+    selected: list[Path],
+    normalized_videos: dict[Path, NormalizedFilename],
+) -> tuple[dict[Path, NormalizedFilename], set[Path]]:
+    video_paths_by_directory: dict[Path, list[Path]] = {}
+    for source in selected:
+        if (
+            not source.is_file()
+            or source.name.startswith(".")
+            or classify_media(source.name) is not MediaKind.VIDEO
+            or is_extra_media(source.name)
+        ):
+            continue
+        video_paths_by_directory.setdefault(source.parent, []).append(source)
+
+    companions: dict[Path, NormalizedFilename] = {}
+    ambiguous: set[Path] = set()
+    for source in selected:
+        if (
+            not source.is_file()
+            or source.name.startswith(".")
+            or classify_media(source.name) is not MediaKind.SUBTITLE
+        ):
+            continue
+        metadata = parse_subtitle_metadata(source.stem)
+        if metadata.title or metadata.language is None:
+            continue
+        parent = source.parent
+        video_directory = (
+            parent.parent
+            if parent.name.casefold() in {"subs", "subtitles"}
+            else parent
+        )
+        candidates = video_paths_by_directory.get(video_directory, [])
+        if len(candidates) != 1:
+            ambiguous.add(source)
+            continue
+        normalized_video = normalized_videos.get(candidates[0])
+        if normalized_video is None:
+            ambiguous.add(source)
+            continue
+        normalized_companion = normalize_filename_details(source.name)
+        if normalized_companion is None:
+            continue
+        companion_stem = Path(normalized_companion.name).stem
+        video_stem = Path(normalized_video.name).stem
+        companions[source] = NormalizedFilename(
+            name=f"{video_stem}.{companion_stem}{source.suffix}",
+            metadata=normalized_video.metadata,
+        )
+    return companions, ambiguous
+
+
 def build_rename_plan(
     directory: Path,
     *,
@@ -1030,6 +1083,34 @@ def build_rename_plan(
         )
     )
 
+    normalized_videos: dict[Path, NormalizedFilename] = {}
+    normalization_errors: dict[Path, str] = {}
+    for source in selected:
+        if (
+            not source.is_file()
+            or source.name.startswith(".")
+            or classify_media(source.name) is not MediaKind.VIDEO
+            or is_extra_media(source.name)
+        ):
+            continue
+        try:
+            version_label = labeler(source) if labeler is not None else None
+            normalized = normalize_filename_details(
+                source.name,
+                version_label=version_label,
+                is_tv=is_tv,
+                title_lookup=title_lookup,
+            )
+        except (InvalidFilenameError, MediaProbeError) as error:
+            normalization_errors[source] = str(error)
+            continue
+        if normalized is not None:
+            normalized_videos[source] = normalized
+
+    companion_overrides, ambiguous_companions = (
+        _language_only_subtitle_companions(selected, normalized_videos)
+    )
+
     for source in selected:
         if not source.is_file() or source.name.startswith("."):
             continue
@@ -1040,20 +1121,34 @@ def build_rename_plan(
         if is_extra_media(source.name):
             continue
 
+        if source in normalization_errors:
+            errors.append(normalization_errors[source])
+            continue
+
         try:
-            version_label = (
-                labeler(source)
-                if kind is MediaKind.VIDEO and labeler is not None
-                else None
-            )
-            normalized = normalize_filename_details(
-                source.name,
-                version_label=version_label,
-                is_tv=is_tv,
-                title_lookup=title_lookup,
-            )
+            normalized = normalized_videos.get(source)
             if normalized is None:
-                continue
+                version_label = (
+                    labeler(source)
+                    if kind is MediaKind.VIDEO and labeler is not None
+                    else None
+                )
+                normalized = normalize_filename_details(
+                    source.name,
+                    version_label=version_label,
+                    is_tv=is_tv,
+                    title_lookup=title_lookup,
+                )
+                if normalized is None:
+                    continue
+            override = companion_overrides.get(source)
+            if override is not None:
+                normalized = override
+            elif source in ambiguous_companions:
+                raise InvalidFilenameError(
+                    f"{source.name!r} has no unique sibling video for a "
+                    "language-only subtitle"
+                )
             planned = (
                 destination_builder(
                     source,

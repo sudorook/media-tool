@@ -185,6 +185,52 @@ class SingleVideoTests(unittest.TestCase):
                 ],
             )
 
+    def test_includes_language_only_subtitles_for_unique_video(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subs = root / "Subs"
+            subs.mkdir()
+            video = root / "Show.S01E01.mkv"
+            video.write_bytes(b"")
+            (root / "Sample 1.mp4").write_bytes(b"")
+            names = ("ENG.srt", "FRE.srt", "ENG.idx", "ENG.sub")
+            for name in names:
+                (subs / name).write_bytes(b"")
+
+            target = resolve_media_target(video)
+
+            self.assertEqual(
+                {
+                    path.relative_to(root).as_posix()
+                    for path in target.sources
+                },
+                {
+                    "Show.S01E01.mkv",
+                    "Subs/ENG.idx",
+                    "Subs/ENG.sub",
+                    "Subs/ENG.srt",
+                    "Subs/FRE.srt",
+                },
+            )
+
+    def test_excludes_ambiguous_language_only_subtitles(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subs = root / "Subs"
+            subs.mkdir()
+            video = root / "Show.S01E01.mkv"
+            other = root / "Show.S01E02.mkv"
+            video.write_bytes(b"")
+            other.write_bytes(b"")
+            (subs / "ENG.srt").write_bytes(b"")
+
+            target = resolve_media_target(video)
+
+            self.assertEqual(
+                [path.name for path in target.sources],
+                ["Show.S01E01.mkv"],
+            )
+
     def test_already_normalized_video_is_still_a_target(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

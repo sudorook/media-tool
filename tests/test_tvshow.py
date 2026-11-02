@@ -176,7 +176,7 @@ class DestinationTests(unittest.TestCase):
 
             self.assertTrue(
                 any(
-                    "language-only companion has no unique sibling video"
+                    "has no unique sibling video for a language-only subtitle"
                     in error
                     for error in plan.errors
                 ),

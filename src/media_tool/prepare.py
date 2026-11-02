@@ -14,6 +14,7 @@ from .naming import (
     MediaKind,
     classify_media,
     is_extra_media,
+    parse_subtitle_metadata,
     strip_version_label,
 )
 
@@ -98,6 +99,38 @@ def _primary_videos(sources: tuple[Path, ...]) -> tuple[Path, ...]:
     )
 
 
+def _language_only_subtitles(video: Path) -> tuple[Path, ...]:
+    directory = video.parent
+    other_videos = [
+        entry
+        for entry in _visible_files(directory)
+        if entry != video
+        and classify_media(entry.name) is MediaKind.VIDEO
+        and not is_extra_media(entry.name)
+    ]
+    if other_videos:
+        return ()
+
+    candidates = list(_visible_files(directory))
+    for child in sorted(directory.iterdir(), key=lambda path: path.name):
+        if (
+            child.name.casefold() in {"subs", "subtitles"}
+            and child.is_dir()
+            and not child.is_symlink()
+        ):
+            candidates.extend(_visible_files(child))
+
+    found: list[Path] = []
+    for entry in candidates:
+        if entry == video or classify_media(entry.name) is not MediaKind.SUBTITLE:
+            continue
+        metadata = parse_subtitle_metadata(entry.stem)
+        if metadata.title or metadata.language is None:
+            continue
+        found.append(entry)
+    return tuple(found)
+
+
 def _matches_base(stem: str, base: str) -> bool:
     if stem.casefold() == base.casefold():
         return True
@@ -142,7 +175,13 @@ def resolve_media_target(target: str | Path | None = None) -> MediaTarget:
         and classify_media(entry.name) in {MediaKind.AUDIO, MediaKind.SUBTITLE}
         and _matches_base(entry.stem, base)
     ]
-    sources = tuple(sorted([path, *companions], key=lambda item: item.name))
+    companions.extend(_language_only_subtitles(path))
+    sources = tuple(
+        sorted(
+            {path, *companions},
+            key=lambda item: (str(item.parent), item.name),
+        )
+    )
     return MediaTarget(root=path.parent, videos=(path,), sources=sources)
 
 

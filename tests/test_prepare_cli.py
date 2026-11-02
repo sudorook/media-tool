@@ -525,6 +525,71 @@ class SubtitleFlowTests(PrepareHarness):
                     )
                 )
 
+    def test_single_tv_video_embeds_language_only_subtitle_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            episode = root / "Example Anthology 1"
+            subs = episode / "Subs"
+            subs.mkdir(parents=True)
+            video = (
+                episode
+                / "Example Anthology.01.(Complete-Multisubs).1080p.BRRip.x264-RELGROUP.mp4"
+            )
+            video.write_bytes(b"video")
+            (episode / "Sample 1.mp4").write_bytes(b"sample")
+            for code in ("ENG", "FRE", "GRE", "ITA", "POR", "SPA"):
+                (subs / f"{code}.srt").write_bytes(b"subtitle")
+            service = FakeLookupService(
+                {"Example Anthology S01E01": "Example Anthology (1989) S01E01 - EXAMPLE ANTHOLOGY, ONE"},
+                provider="tvdb",
+                identifier="42",
+            )
+            plans: list[EmbedPlan] = []
+
+            def execute(plan: EmbedPlan) -> SimpleNamespace:
+                plans.append(plan)
+                return SimpleNamespace(
+                    output=plan.output,
+                    backup_dir=plan.video.parent / "backup",
+                )
+
+            with patch(
+                "media_tool.subtitles.probe_media",
+                side_effect=self._probe,
+            ), patch(
+                "media_tool.prepare_cli.execute_embed_plan",
+                side_effect=execute,
+            ):
+                status, _, stderr = self.run_cli(
+                    root,
+                    ["--type", "tv", "--lookup", str(video)],
+                    service=service,
+                    actual_embed=True,
+                )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(len(plans), 1)
+            plan = plans[0]
+            self.assertEqual(
+                plan.video.name,
+                "Example Anthology (1989) S01E01 - EXAMPLE ANTHOLOGY, ONE.mp4",
+            )
+            self.assertEqual(len(plan.sources), 6)
+            self.assertEqual(
+                {
+                    source.path.name
+                    for source in plan.sources
+                },
+                {
+                    "Example Anthology (1989) S01E01 - EXAMPLE ANTHOLOGY, ONE.en.srt",
+                    "Example Anthology (1989) S01E01 - EXAMPLE ANTHOLOGY, ONE.es.srt",
+                    "Example Anthology (1989) S01E01 - EXAMPLE ANTHOLOGY, ONE.fr.srt",
+                    "Example Anthology (1989) S01E01 - EXAMPLE ANTHOLOGY, ONE.it.srt",
+                    "Example Anthology (1989) S01E01 - EXAMPLE ANTHOLOGY, ONE.el.srt",
+                    "Example Anthology (1989) S01E01 - EXAMPLE ANTHOLOGY, ONE.pt.srt",
+                },
+            )
+
     def test_post_tvshow_move_matching_for_separate_episodes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
