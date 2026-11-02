@@ -95,7 +95,7 @@ class PrepareHarness(unittest.TestCase):
                     )
                 self.labeler = stack.enter_context(
                     patch(
-                        "media_tool.prepare_cli._movie_version_label",
+                        "media_tool.cli._movie_version_label",
                         side_effect=labeler
                         or (lambda path: "1080p 2.0ch"),
                     )

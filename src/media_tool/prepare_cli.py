@@ -14,15 +14,11 @@ from typing import Sequence
 from . import debugging
 
 from .cli import (
-    _cached_lookup,
-    _lookup_reporter,
-    _lookup_service,
-    _movie_version_label,
-    _preview_directory,
-    _preview_path,
+    _build_organization_plan,
+    _confirm_rename,
+    _print_rename_plan,
+    _validate_lookup_arguments,
 )
-from .lookup import LookupError
-from .movie import MovieOrganizer
 from .metadata import (
     MetadataError,
     MetadataExecutionError,
@@ -32,7 +28,6 @@ from .metadata import (
 )
 from .naming import (
     RenameExecutionError,
-    build_rename_plan,
     execute_rename_plan,
 )
 from .prepare import PrepareError, resolve_prepare_target
@@ -44,7 +39,6 @@ from .subtitles import (
     build_embed_plan,
     execute_embed_plan,
 )
-from .tvshow import TvshowOrganizer
 
 
 def _parser(prog: str = "prepare") -> argparse.ArgumentParser:
@@ -231,19 +225,7 @@ def _prepare(
     parser: argparse.ArgumentParser,
     arguments: argparse.Namespace,
 ) -> int:
-    provider_name = arguments.provider
-    if arguments.lookup and provider_name is None:
-        provider_name = "tmdb" if arguments.media_type == "movie" else "tvdb"
-    if arguments.provider is not None and not arguments.lookup:
-        parser.error("--provider requires --lookup")
-    if arguments.web_fallback and not arguments.lookup:
-        parser.error("--web-fallback requires --lookup")
-    if (
-        arguments.lookup
-        and provider_name == "tvdb"
-        and arguments.media_type == "movie"
-    ):
-        parser.error("--provider tvdb supports --type tv or tvshow only")
+    provider_name = _validate_lookup_arguments(parser, arguments)
 
     try:
         target = resolve_prepare_target(arguments.target)
@@ -261,57 +243,10 @@ def _prepare(
         arguments.target,
     )
 
-    labeler = (
-        _movie_version_label if arguments.media_type == "movie" else None
-    )
-    organizer = None
-    if arguments.media_type == "movie":
-        organizer = MovieOrganizer(target.root)
-    elif arguments.media_type == "tvshow":
-        organizer = TvshowOrganizer(target.root)
-    title_lookup = None
-    lookup_reporter = None
-    if arguments.lookup:
-        try:
-            service = _lookup_service(
-                arguments.media_type,
-                provider_name or "",
-                web_fallback=arguments.web_fallback,
-            )
-        except LookupError as error:
-            print(f"error: cannot configure lookup: {error}", file=sys.stderr)
-            return 1
-        title_lookup = _cached_lookup(service.resolve_name)
-        lookup_reporter = _lookup_reporter()
-    try:
-        if organizer is not None:
-            organizer.analyze(
-                target.sources,
-                title_lookup=title_lookup,
-                lookup_reporter=lookup_reporter,
-            )
-        plan = build_rename_plan(
-            target.root,
-            labeler=labeler,
-            is_tv=arguments.media_type in {"tv", "tvshow"},
-            title_lookup=title_lookup,
-            lookup_reporter=lookup_reporter,
-            sources=target.sources,
-            destination_builder=(
-                organizer.destination if organizer is not None else None
-            ),
-        )
-    except OSError as error:
-        print(f"error: cannot scan current directory: {error}", file=sys.stderr)
+    built = _build_organization_plan(arguments, target, provider_name)
+    if built is None:
         return 1
-    except LookupError as error:
-        print(f"error: lookup failed: {error}", file=sys.stderr)
-        return 1
-
-    if plan.errors:
-        for error in plan.errors:
-            print(f"error: {error}", file=sys.stderr)
-        return 1
+    plan, organizer = built
 
     debugging.LOGGER.debug(
         "prepare: planned file operations=%d directory operations=%d",
@@ -322,29 +257,9 @@ def _prepare(
     completed_renames: tuple = ()
     completed_directories: tuple = ()
     if plan.operations or plan.directory_operations:
-        print("Planned renames:")
-        for operation in plan.directory_operations:
-            print(
-                f"  {_preview_directory(operation.source, target.root)} -> "
-                f"{_preview_directory(operation.destination, target.root)}"
-            )
-        for operation in plan.operations:
-            if organizer is None:
-                print(
-                    f"  {operation.source.name} -> "
-                    f"{operation.destination.name}"
-                )
-            else:
-                print(
-                    f"  {_preview_path(operation.source, target.root)} -> "
-                    f"{_preview_path(operation.destination, target.root)}"
-                )
+        _print_rename_plan(plan, organizer, target.root)
 
-        try:
-            answer = input("Rename these files? [y/N] ").strip().casefold()
-        except EOFError:
-            answer = ""
-        if answer not in {"y", "yes"}:
+        if not _confirm_rename():
             print("No files renamed.")
             return 0
 

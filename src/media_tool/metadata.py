@@ -18,6 +18,11 @@ from pathlib import Path
 from typing import Sequence
 
 from . import debugging
+from .ffmpeg import (
+    ffmpeg_command_args,
+    ffmpeg_input_args,
+    ffmpeg_output_args,
+)
 from .probe import (
     ChapterInfo,
     MediaInfo,
@@ -274,10 +279,6 @@ def _attachment_filename(stream: StreamInfo) -> str:
     return f"attachment-{stream.index}.{suffix}"
 
 
-def _ffmpeg_path(path: Path) -> str:
-    return f"file:{path}"
-
-
 def build_strip_ffmpeg_command(
     plan: StripPlan,
     *,
@@ -288,25 +289,23 @@ def build_strip_ffmpeg_command(
     if plan.kind != "video":
         raise ValueError("FFmpeg command requested for a non-video plan")
     destination = output or plan.source
-    command = [
-        "ffmpeg",
-        "-probesize",
-        _PROBE_SIZE,
-        "-analyzeduration",
-        _ANALYZE_DURATION,
-        "-v",
-        "error",
-        "-i",
-        _ffmpeg_path(plan.source),
-        "-map_metadata",
-        "-1",
-        "-map_chapters",
-        "0",
-        "-map",
-        "0",
-        "-c",
-        "copy",
-    ]
+    command = ffmpeg_command_args(
+        probe_size=_PROBE_SIZE,
+        analyze_duration=_ANALYZE_DURATION,
+    )
+    command.extend(ffmpeg_input_args(plan.source))
+    command.extend(
+        [
+            "-map_metadata",
+            "-1",
+            "-map_chapters",
+            "0",
+            "-map",
+            "0",
+            "-c",
+            "copy",
+        ]
+    )
 
     for codec_type, counter, stream in _track_specifiers(plan.streams):
         specifier = f"{codec_type[0]}:{counter}"
@@ -352,12 +351,10 @@ def build_strip_ffmpeg_command(
             )
 
     command.extend(
-        [
-            "-f",
-            plan.output_format,
-            "-y",
-            _ffmpeg_path(destination),
-        ]
+        ffmpeg_output_args(
+            output_format=plan.output_format,
+            destination=destination,
+        )
     )
     return command
 

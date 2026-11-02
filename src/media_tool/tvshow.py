@@ -13,34 +13,18 @@ from typing import Callable, Iterable
 from .lookup import LookupCancelled, LookupError, parse_cleaned_title
 from .naming import (
     InvalidFilenameError,
-    MediaKind,
     PlannedDestination,
     TitleMetadata,
-    classify_media,
-    is_extra_media,
     normalize_filename_details,
-    parse_subtitle_metadata,
 )
 from .organization import (
     FolderOrganizer,
-    existing_provider_tag,
-    folder_name,
     is_season_directory,
+    iter_organizable_videos,
+    organization_folder,
+    organization_title,
     title_matches_directory,
-    validate_destination_parent,
 )
-
-
-def _organization_title(filename: str) -> str:
-    kind = classify_media(filename)
-    if kind is None:
-        raise InvalidFilenameError(
-            f"{filename!r} is not a supported media file"
-        )
-    stem = Path(filename).stem
-    if kind in {MediaKind.AUDIO, MediaKind.SUBTITLE}:
-        return parse_subtitle_metadata(stem).title
-    return stem
 
 
 @dataclass
@@ -56,14 +40,7 @@ class TvshowOrganizer(FolderOrganizer):
     ) -> None:
         identities: set[tuple[str, int | None]] = set()
         root_identities: set[tuple[str, int | None]] = set()
-        for source in sources:
-            if (
-                not source.is_file()
-                or source.name.startswith(".")
-                or classify_media(source.name) is not MediaKind.VIDEO
-                or is_extra_media(source.name)
-            ):
-                continue
+        for source in iter_organizable_videos(sources):
             try:
                 offline = normalize_filename_details(
                     source.name,
@@ -136,7 +113,7 @@ class TvshowOrganizer(FolderOrganizer):
         filename: str,
         metadata: TitleMetadata | None = None,
     ) -> PlannedDestination:
-        title = _organization_title(filename)
+        title = organization_title(filename, strip_version=False)
         if not title:
             raise InvalidFilenameError(
                 f"cannot organize {source.name!r}: language-only companion "
@@ -156,27 +133,14 @@ class TvshowOrganizer(FolderOrganizer):
         existing_name = (
             self.root_source.name if self.root_source is not None else None
         )
-        show_folder = (
-            existing_name
-            if (
-                metadata is None
-                and existing_name is not None
-                and existing_provider_tag(existing_name) is not None
-            )
-            else folder_name(
-                query.title,
-                query.year,
-                metadata=metadata,
-                existing_name=existing_name,
-            )
+        show_folder = organization_folder(
+            query.title,
+            query.year,
+            metadata=metadata,
+            existing_name=existing_name,
         )
-        destination = (
-            self._destination_root(show_folder)
-            / f"Season {query.season}"
-            / filename
-        )
-        validate_destination_parent(destination.parent)
-        return PlannedDestination(
-            path=destination,
-            directory_operations=self._directory_operations(show_folder),
+        return self._planned_destination(
+            show_folder,
+            filename,
+            season=query.season,
         )

@@ -13,34 +13,18 @@ from typing import Callable, Iterable
 from .lookup import LookupCancelled, LookupError, parse_cleaned_title
 from .naming import (
     InvalidFilenameError,
-    MediaKind,
     PlannedDestination,
     TitleMetadata,
-    classify_media,
-    is_extra_media,
     normalize_filename_details,
-    parse_subtitle_metadata,
     strip_version_label,
 )
 from .organization import (
     FolderOrganizer,
-    existing_provider_tag,
-    folder_name,
+    iter_organizable_videos,
+    organization_folder,
+    organization_title,
     title_matches_directory,
-    validate_destination_parent,
 )
-
-
-def _organization_title(filename: str) -> str:
-    kind = classify_media(filename)
-    if kind is None:
-        raise InvalidFilenameError(
-            f"{filename!r} is not a supported media file"
-        )
-    stem = Path(filename).stem
-    if kind in {MediaKind.AUDIO, MediaKind.SUBTITLE}:
-        return parse_subtitle_metadata(stem).title
-    return strip_version_label(stem)
 
 
 @dataclass
@@ -56,14 +40,7 @@ class MovieOrganizer(FolderOrganizer):
     ) -> None:
         identities: set[tuple[str, int | None]] = set()
         root_identities: set[tuple[str, int | None]] = set()
-        for source in sources:
-            if (
-                not source.is_file()
-                or source.name.startswith(".")
-                or classify_media(source.name) is not MediaKind.VIDEO
-                or is_extra_media(source.name)
-            ):
-                continue
+        for source in iter_organizable_videos(sources):
             filename = f"{strip_version_label(source.stem)}{source.suffix}"
             try:
                 offline = normalize_filename_details(filename)
@@ -118,7 +95,9 @@ class MovieOrganizer(FolderOrganizer):
         filename: str,
         metadata: TitleMetadata | None = None,
     ) -> PlannedDestination:
-        title = strip_version_label(_organization_title(filename))
+        title = strip_version_label(
+            organization_title(filename, strip_version=True)
+        )
         try:
             query = parse_cleaned_title(title, "movie")
         except LookupError as error:
@@ -129,23 +108,10 @@ class MovieOrganizer(FolderOrganizer):
         existing_name = (
             self.root_source.name if self.root_source is not None else None
         )
-        movie_folder = (
-            existing_name
-            if (
-                metadata is None
-                and existing_name is not None
-                and existing_provider_tag(existing_name) is not None
-            )
-            else folder_name(
-                query.title,
-                query.year,
-                metadata=metadata,
-                existing_name=existing_name,
-            )
+        movie_folder = organization_folder(
+            query.title,
+            query.year,
+            metadata=metadata,
+            existing_name=existing_name,
         )
-        destination = self._destination_root(movie_folder) / filename
-        validate_destination_parent(destination.parent)
-        return PlannedDestination(
-            path=destination,
-            directory_operations=self._directory_operations(movie_folder),
-        )
+        return self._planned_destination(movie_folder, filename)

@@ -13,7 +13,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from enum import Enum
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Callable, Literal, Mapping, Sequence
@@ -1217,11 +1216,6 @@ def _tvdb_from_environment(
     return TvdbProvider(api_key=key, pin=pin, http=http)
 
 
-class LookupProviderName(str, Enum):
-    TMDB = "tmdb"
-    TVDB = "tvdb"
-
-
 def create_lookup_service(
     media_type: MediaType,
     provider_name: ProviderName,
@@ -1266,7 +1260,6 @@ __all__ = [
     "HttpClient",
     "LookupCancelled",
     "LookupError",
-    "LookupProviderName",
     "LookupQuery",
     "LookupResult",
     "LookupService",

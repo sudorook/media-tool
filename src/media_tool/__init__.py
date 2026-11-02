@@ -29,7 +29,6 @@ from .lookup import (
     HttpClient,
     LookupCancelled,
     LookupError,
-    LookupProviderName,
     LookupQuery,
     LookupResult,
     LookupService,
@@ -65,12 +64,6 @@ from .probe import (
     format_version_label,
     probe_media,
 )
-from .prepare import (
-    MediaTarget,
-    PrepareError,
-    resolve_media_target,
-    resolve_prepare_target,
-)
 from .subtitles import (
     EmbedOptions,
     EmbedPlan,
@@ -100,7 +93,6 @@ __all__ = [
     "LanguageTag",
     "LookupCancelled",
     "LookupError",
-    "LookupProviderName",
     "LookupQuery",
     "LookupResult",
     "LookupService",
@@ -108,12 +100,10 @@ __all__ = [
     "MediaKind",
     "MediaMetadata",
     "MediaProbeError",
-    "MediaTarget",
     "MediaType",
     "MetadataError",
     "MetadataExecutionError",
     "PreparedSubtitleSource",
-    "PrepareError",
     "Provider",
     "ProviderMatch",
     "ProviderName",
@@ -157,7 +147,5 @@ __all__ = [
     "parse_subtitle_metadata",
     "probe_media",
     "resolve_language",
-    "resolve_media_target",
-    "resolve_prepare_target",
     "strip_version_label",
 ]

@@ -21,6 +21,11 @@ from typing import Iterable, Sequence
 from charset_normalizer import from_bytes
 
 from . import debugging
+from .ffmpeg import (
+    ffmpeg_command_args,
+    ffmpeg_input_args,
+    ffmpeg_output_args,
+)
 from .naming import (
     SUBTITLE_EXTENSIONS,
     LanguageTag,
@@ -282,10 +287,6 @@ class EmbedResult:
 def _strip_version_label(stem: str) -> str:
     match = _VERSION_LABEL_RE.search(stem)
     return stem[: match.start()] if match is not None else stem
-
-
-def _ffmpeg_path(path: Path) -> str:
-    return f"file:{path}"
 
 
 def _resolve_language_candidate(value: str) -> LanguageTag | None:
@@ -884,21 +885,21 @@ def build_ffmpeg_command(
     if len(prepared) != len(plan.sources):
         raise ValueError("prepared subtitle sources do not match the plan")
 
-    command = ["ffmpeg", "-v", "error"]
+    command = ffmpeg_command_args()
     if plan.video.suffix.casefold() != plan.output_container.casefold():
         command.extend(["-fflags", "+genpts"])
 
-    command.extend(["-i", _ffmpeg_path(plan.video)])
+    command.extend(ffmpeg_input_args(plan.video))
     input_indexes: list[int] = []
     next_input = 1
     for item in prepared:
         if item.source.index_path is not None:
-            command.extend(["-i", _ffmpeg_path(item.source.index_path)])
-            command.extend(["-i", _ffmpeg_path(item.input_path)])
+            command.extend(ffmpeg_input_args(item.source.index_path))
+            command.extend(ffmpeg_input_args(item.input_path))
             input_indexes.append(next_input)
             next_input += 2
         else:
-            command.extend(["-i", _ffmpeg_path(item.input_path)])
+            command.extend(ffmpeg_input_args(item.input_path))
             input_indexes.append(next_input)
             next_input += 1
 
@@ -988,12 +989,10 @@ def build_ffmpeg_command(
         else "mp4"
     )
     command.extend(
-        [
-            "-f",
-            output_format,
-            "-y",
-            _ffmpeg_path(destination),
-        ]
+        ffmpeg_output_args(
+            output_format=output_format,
+            destination=destination,
+        )
     )
     return command
 

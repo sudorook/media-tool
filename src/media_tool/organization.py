@@ -8,17 +8,24 @@ from __future__ import annotations
 
 import errno
 import re
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
 from .naming import (
     InvalidFilenameError,
+    MediaKind,
+    PlannedDestination,
     RenameExecutionError,
     RenameOperation,
     RenamePlan,
     TitleMetadata,
+    classify_media,
     cleanup_title,
     execute_rename_plan,
+    is_extra_media,
+    parse_subtitle_metadata,
+    strip_version_label,
 )
 
 _PROVIDER_TAG_RE = re.compile(
@@ -77,6 +84,57 @@ def folder_name(
     if tag is None and existing_name is not None:
         tag = existing_provider_tag(existing_name)
     return f"{base} {tag}" if tag is not None else base
+
+
+def organization_folder(
+    title: str,
+    year: int | None,
+    *,
+    metadata: TitleMetadata | None,
+    existing_name: str | None,
+) -> str:
+    """Select a folder name, preserving an existing provider-tagged root."""
+
+    if (
+        metadata is None
+        and existing_name is not None
+        and existing_provider_tag(existing_name) is not None
+    ):
+        return existing_name
+    return folder_name(
+        title,
+        year,
+        metadata=metadata,
+        existing_name=existing_name,
+    )
+
+
+def organization_title(filename: str, *, strip_version: bool) -> str:
+    """Extract an organization title from a media filename."""
+
+    kind = classify_media(filename)
+    if kind is None:
+        raise InvalidFilenameError(
+            f"{filename!r} is not a supported media file"
+        )
+    stem = Path(filename).stem
+    if kind in {MediaKind.AUDIO, MediaKind.SUBTITLE}:
+        return parse_subtitle_metadata(stem).title
+    return strip_version_label(stem) if strip_version else stem
+
+
+def iter_organizable_videos(sources: Iterable[Path]) -> Iterator[Path]:
+    """Yield visible, non-extra video files from a source collection."""
+
+    for source in sources:
+        if (
+            not source.is_file()
+            or source.name.startswith(".")
+            or classify_media(source.name) is not MediaKind.VIDEO
+            or is_extra_media(source.name)
+        ):
+            continue
+        yield source
 
 
 def title_matches_directory(
@@ -138,6 +196,23 @@ class FolderOrganizer:
                 source=self.root_source,
                 destination=destination,
             ),
+        )
+
+    def _planned_destination(
+        self,
+        folder: str,
+        filename: str,
+        *,
+        season: int | None = None,
+    ) -> PlannedDestination:
+        destination = self._destination_root(folder)
+        if season is not None:
+            destination = destination / f"Season {season}"
+        destination = destination / filename
+        validate_destination_parent(destination.parent)
+        return PlannedDestination(
+            path=destination,
+            directory_operations=self._directory_operations(folder),
         )
 
     def execute(self, plan: RenamePlan) -> tuple[RenameOperation, ...]:
