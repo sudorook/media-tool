@@ -235,6 +235,60 @@ class MovieRootTests(unittest.TestCase):
                 1,
             )
 
+    def test_youtube_cleanup_keeps_distinct_versions_separate(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sources = (
+                root / "Example Flight ｜ DRAMA ｜ PART ONE [ExAmPlE0014].mkv",
+                root / "Example Flight ｜ DRAMA ｜ PART TWO [ExAmPlE0015].mkv",
+                root / "Example Star ｜ WAR MOVIE ｜ FULL MOVIE [ExAmPlE0019].mkv",
+                root
+                / (
+                    "Example Star ｜ WAR MOVIE ｜ ENGLISH DUBBING "
+                    "[ExAmPlE0018].mkv"
+                ),
+            )
+            for source in sources:
+                source.write_bytes(b"video")
+            organizer = MovieOrganizer(root)
+            label = "1080p 2.0ch"
+
+            plan = build_rename_plan(
+                root,
+                sources=sources,
+                destination_builder=organizer.destination,
+                labeler=lambda _path: label,
+            )
+
+            self.assertFalse(plan.errors, plan.errors)
+            destinations = {
+                operation.source.name: operation.destination
+                for operation in plan.operations
+            }
+            self.assertEqual(
+                destinations,
+                {
+                    sources[0].name: (
+                        root
+                        / "Example Flight, Part One"
+                        / f"Example Flight, Part One - {label}.mkv"
+                    ),
+                    sources[1].name: (
+                        root
+                        / "Example Flight, Part Two"
+                        / f"Example Flight, Part Two - {label}.mkv"
+                    ),
+                    sources[2].name: (
+                        root / "Example Star" / f"Example Star - {label}.mkv"
+                    ),
+                    sources[3].name: (
+                        root
+                        / "Example Star - English Dubbing"
+                        / f"Example Star - English Dubbing - {label}.mkv"
+                    ),
+                },
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -72,6 +72,21 @@ _VERSION_SUFFIX_RE = re.compile(
     r"\s+-\s+\d+[pi](?:\s+\d+(?:\.\d+)*ch)?\s*$",
     re.IGNORECASE,
 )
+_YOUTUBE_ID_SUFFIX_RE = re.compile(r"\s*\[[A-Za-z0-9_-]{11}\]\s*$")
+_YOUTUBE_SEPARATOR = "｜"
+_YOUTUBE_DIRECTOR_RE = re.compile(r"\s+[—–]\s+.*$")
+_YOUTUBE_YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
+_YOUTUBE_PART_OR_EPISODE_RE = re.compile(
+    r"\b(?P<kind>part|episode)\s+"
+    r"(?P<value>\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten)"
+    r"\b",
+    re.IGNORECASE,
+)
+_YOUTUBE_DUBBING_RE = re.compile(r"\benglish\s+dubb(?:ing|ed)\b", re.IGNORECASE)
+_PARENTHETICAL_ANNOTATION_RE = re.compile(r"\([^()]*\)")
+_TRAILING_YEAR_PARENTHETICAL_RE = re.compile(
+    r"\s*(\((?:19|20)\d{2}\))\s*$"
+)
 _EXTRA_TAGS = frozenset(
     {
         "behindthescenes",
@@ -717,9 +732,74 @@ def _render_gap(gap: str) -> str:
     return " "
 
 
+def _recover_mixed_annotation_year(value: str) -> str:
+    def replace(match: re.Match[str]) -> str:
+        content = match.group(0)[1:-1]
+        if "," not in content or _is_year_text(content):
+            return match.group(0)
+        year = _YOUTUBE_YEAR_RE.search(content)
+        return f"({year.group(1)})" if year is not None else match.group(0)
+
+    return _PARENTHETICAL_ANNOTATION_RE.sub(replace, value)
+
+
+def _format_youtube_marker(match: re.Match[str]) -> str:
+    kind = match.group("kind").capitalize()
+    value = match.group("value")
+    if not value.isdecimal():
+        value = value.capitalize()
+    return f"{kind} {value}"
+
+
+def _prepare_youtube_title(value: str) -> str:
+    has_youtube_id = _YOUTUBE_ID_SUFFIX_RE.search(value) is not None
+    if _YOUTUBE_SEPARATOR not in value and not has_youtube_id:
+        return value
+
+    stripped = _YOUTUBE_ID_SUFFIX_RE.sub("", value)
+    sections = [section.strip() for section in stripped.split(_YOUTUBE_SEPARATOR)]
+    base = _YOUTUBE_DIRECTOR_RE.sub("", sections[0]).strip()
+    remainder = " ".join(section for section in sections[1:] if section)
+    if not base:
+        return value
+
+    base = _recover_mixed_annotation_year(base)
+    if not _has_identity_anchor(base):
+        year = _YOUTUBE_YEAR_RE.search(remainder)
+        if year is not None:
+            base = f"{base} ({year.group(1)})"
+
+    marker = _YOUTUBE_PART_OR_EPISODE_RE.search(remainder)
+    if marker is not None:
+        formatted_marker = _format_youtube_marker(marker)
+        if re.search(
+            rf"\b{re.escape(formatted_marker)}\b",
+            base,
+            re.IGNORECASE,
+        ) is None:
+            trailing_year = _TRAILING_YEAR_PARENTHETICAL_RE.search(base)
+            if trailing_year is None:
+                base = f"{base}, {formatted_marker}"
+            else:
+                title = base[: trailing_year.start()].rstrip()
+                base = (
+                    f"{title}, {formatted_marker} "
+                    f"{trailing_year.group(1)}"
+                )
+
+    if (
+        _YOUTUBE_DUBBING_RE.search(remainder) is not None
+        and _YOUTUBE_DUBBING_RE.search(base) is None
+    ):
+        base = f"{base} - English Dubbing"
+
+    return base
+
+
 def cleanup_title(value: str, *, is_tv: bool = False) -> str:
     """Normalize release metadata while preserving legitimate title text."""
 
+    value = _prepare_youtube_title(value)
     tokens = _merge_decimal_episodes(_tokenize(value))
     if not tokens:
         return ""

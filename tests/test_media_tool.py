@@ -153,6 +153,91 @@ class FilenameNormalizationTests(unittest.TestCase):
             "Example Film (1967).mkv",
         )
 
+    def test_youtube_uploader_boilerplate_is_removed(self) -> None:
+        cases = {
+            (
+                "Example Upload ｜ DRAMA ｜ FULL MOVIE [ExAmPlE0005].mkv"
+            ): "Example Upload.mkv",
+            (
+                "Example Epic ｜ DRAMA ｜ FULL MOVIE ｜ "
+                "by Example Director [ExAmPlE0006].mkv"
+            ): "Example Epic.mkv",
+            (
+                "Example Guys!.. (1981) — Example Director ｜ Drama ｜ "
+                "Example Studio 4K [ExAmPlE0007].mkv"
+            ): "Example Guys! (1981).mkv",
+            (
+                "Example Dancer (4K) An Example of Stage Dance [ExAmPlE0008].mkv"
+            ): "Example Dancer An Example of Stage Dance.mkv",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assert_normalizes(source, expected)
+
+    def test_youtube_years_and_meaningful_subtitles_are_preserved(self) -> None:
+        cases = {
+            (
+                "Example City ｜ DRAMA ｜ FULL MOVIE (2021) [ExAmPlE0009].mkv"
+            ): "Example City (2021).mkv",
+            (
+                "Example Tiger ｜ WAR MOVIE ｜ FULL MOVIE (2012) ｜ "
+                "by Example Director [ExAmPlE0010].mkv"
+            ): "Example Tiger (2012).mkv",
+            (
+                "Example Height (FullHD, melodrama, directed by "
+                "Example Director, 1957) [ExAmPlE0011].mkv"
+            ): "Example Height (1957).mkv",
+            (
+                "Example Saga, Film 1： The Example Fire ｜ WAR MOVIE ｜ "
+                "FULL MOVIE [ExAmPlE0012].mkv"
+            ): "Example Saga, Film 1： The Example Fire.mkv",
+            (
+                "Example Sport, You Are Joy! ｜ 1980 Example Games "
+                "documentary [ExAmPlE0013].mkv"
+            ): "Example Sport, You Are Joy! (1980).mkv",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assert_normalizes(source, expected)
+
+    def test_youtube_identity_markers_and_version_labels_are_preserved(
+        self,
+    ) -> None:
+        cases = {
+            (
+                "Example Flight ｜ DRAMA ｜ PART ONE [ExAmPlE0014].mkv"
+            ): "Example Flight, Part One.mkv",
+            (
+                "Example Flight ｜ DRAMA ｜ PART TWO [ExAmPlE0015].mkv"
+            ): "Example Flight, Part Two.mkv",
+            (
+                "Example Sisters (1957) ｜ Episode 1 of ＂The Example Road＂ "
+                "Trilogy ｜ DRAMA ｜ with english subtitles "
+                "[ExAmPlE0017].mkv"
+            ): "Example Sisters, Episode 1 (1957).mkv",
+            (
+                "Example Star ｜ WAR MOVIE ｜ ENGLISH DUBBING [ExAmPlE0018].mkv"
+            ): "Example Star - English Dubbing.mkv",
+            (
+                "Example Star ｜ WAR MOVIE ｜ FULL MOVIE [ExAmPlE0019].mkv"
+            ): "Example Star.mkv",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assert_normalizes(source, expected)
+
+        label = "1080p 2.0ch"
+        source = "Example Upload ｜ DRAMA ｜ FULL MOVIE [ExAmPlE0005].mkv"
+        expected = "Example Upload - 1080p 2.0ch.mkv"
+        self.assertEqual(
+            normalize_filename(source, version_label=label),
+            expected,
+        )
+        self.assertEqual(
+            normalize_filename(expected, version_label=label),
+            expected,
+        )
+
     def test_video_language_metadata_is_removed(self) -> None:
         self.assert_normalizes("Movie.2020.en.1080p.mkv", "Movie (2020).mkv")
         self.assert_normalizes("Movie.2020.en.mkv", "Movie (2020).mkv")
