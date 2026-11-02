@@ -20,9 +20,9 @@ from .subtitles import (
 )
 
 
-def _parser() -> argparse.ArgumentParser:
+def _parser(prog: str = "add-subtitles") -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="add-subtitles",
+        prog=prog,
         description="Embed companion subtitles into a video file.",
     )
     parser.add_argument(
@@ -53,8 +53,12 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    arguments = _parser().parse_args(argv)
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    prog: str = "add-subtitles",
+) -> int:
+    arguments = _parser(prog).parse_args(argv)
     options = EmbedOptions(
         container=arguments.container,
         force=arguments.force,

@@ -20,9 +20,9 @@ from .metadata import (
 )
 
 
-def _parser() -> argparse.ArgumentParser:
+def _parser(prog: str = "strip-metadata") -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="strip-metadata",
+        prog=prog,
         description="Remove metadata while preserving media streams.",
     )
     parser.add_argument(
@@ -35,8 +35,12 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    arguments = _parser().parse_args(argv)
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    prog: str = "strip-metadata",
+) -> int:
+    arguments = _parser(prog).parse_args(argv)
     try:
         plan = build_strip_plan(
             arguments.input,

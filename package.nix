@@ -16,6 +16,7 @@ python3Packages.buildPythonApplication {
       ./src
       ./tests/test_lookup.py
       ./tests/test_lookup_cli.py
+      ./tests/test_main_cli.py
       ./tests/test_media_tool.py
       ./tests/test_metadata.py
       ./tests/test_metadata_cli.py
@@ -43,5 +44,5 @@ python3Packages.buildPythonApplication {
     python -m unittest discover -s tests -p 'test_*.py'
   '';
 
-  meta.mainProgram = "vidname-cleanup";
+  meta.mainProgram = "media-tool";
 }

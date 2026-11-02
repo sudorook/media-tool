@@ -70,9 +70,9 @@ def _lookup_service(
     )
 
 
-def _parser() -> argparse.ArgumentParser:
+def _parser(prog: str = "vidname-cleanup") -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="vidname-cleanup",
+        prog=prog,
         description="Normalize media filenames in the current directory.",
     )
     parser.add_argument(
@@ -103,8 +103,12 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = _parser()
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    prog: str = "vidname-cleanup",
+) -> int:
+    parser = _parser(prog)
     arguments = parser.parse_args(argv)
     provider_name = arguments.provider
     if arguments.lookup and provider_name is None:
