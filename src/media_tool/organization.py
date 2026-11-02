@@ -34,7 +34,7 @@ _PROVIDER_TAG_RE = re.compile(
 )
 _YEAR_RE = re.compile(r"^(?P<title>.+?)(?: \((?P<year>\d{4})\))?$")
 _SEASON_DIRECTORY_RE = re.compile(
-    r"(?:season[ ._-]*\d+|s[ ._-]*\d{1,4})",
+    r"(?:season[ ._-]*\d+|s[ ._-]*\d{1,4}|specials)",
     re.IGNORECASE,
 )
 
@@ -207,7 +207,8 @@ class FolderOrganizer:
     ) -> PlannedDestination:
         destination = self._destination_root(folder)
         if season is not None:
-            destination = destination / f"Season {season}"
+            season_folder = "Specials" if season == 0 else f"Season {season}"
+            destination = destination / season_folder
         destination = destination / filename
         validate_destination_parent(destination.parent)
         return PlannedDestination(

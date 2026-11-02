@@ -574,7 +574,7 @@ class TvshowTargetTests(CliHarness):
             self.assertEqual(status, 0, stderr)
             self.assertFalse(loose.exists())
             self.assertEqual(
-                (root / "Show" / "Season 0" / "Show S00E01.mkv").read_bytes(),
+                (root / "Show" / "Specials" / "Show S00E01.mkv").read_bytes(),
                 b"special",
             )
             self.assertEqual(

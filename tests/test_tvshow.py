@@ -36,7 +36,7 @@ class DestinationTests(unittest.TestCase):
                 root / "Show (2020)" / "Season 1" / destination.name,
             )
 
-    def test_uses_season_zero_for_specials(self) -> None:
+    def test_uses_specials_directory_for_season_zero(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             organizer = TvshowOrganizer(root)
@@ -46,7 +46,47 @@ class DestinationTests(unittest.TestCase):
                 "Show S00E01 - Special.mkv",
             ).path
 
-            self.assertEqual(destination.parent, root / "Show" / "Season 0")
+            self.assertTrue(is_season_directory("Specials"))
+            self.assertTrue(is_season_directory("specials"))
+            self.assertEqual(destination.parent, root / "Show" / "Specials")
+
+    def test_specials_directory_inherits_show_title_for_lookup(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "Example Mystery (1969)"
+            specials = root / "Specials"
+            specials.mkdir(parents=True)
+            source = specials / "S00E01 Pilot.mkv"
+            source.write_bytes(b"video")
+            organizer = TvshowOrganizer(root)
+            queries: list[str] = []
+
+            def lookup(title: str) -> TitleMetadata:
+                queries.append(title)
+                return TitleMetadata(title, "tvdb", "90008")
+
+            organizer.analyze((source,), title_lookup=lookup)
+            plan = build_rename_plan(
+                root,
+                is_tv=True,
+                sources=(source,),
+                destination_builder=organizer.destination,
+                title_lookup=lookup,
+                title_fallback=organizer.default_title,
+            )
+
+            self.assertFalse(plan.errors, plan.errors)
+            self.assertEqual(
+                set(queries),
+                {"Example Mystery (1969) S00E01 Pilot"},
+            )
+            canonical = parent / "Example Mystery (1969) [tvdbid=90008]"
+            self.assertEqual(
+                plan.operations[0].destination,
+                canonical
+                / "Specials"
+                / "Example Mystery (1969) S00E01 Pilot.mkv",
+            )
 
     def test_moves_subtitles_and_audio_with_the_episode(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
