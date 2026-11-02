@@ -291,6 +291,70 @@ class TmdbTests(unittest.TestCase):
             "Example Drama (2008) S01E02 - Example Episode Two",
         )
 
+    def test_retries_tv_search_without_year_for_year_mismatch(self) -> None:
+        http = FakeHttp()
+        search_queries: list[dict[str, list[str]]] = []
+
+        def handler(url, headers):
+            path = urllib.parse.urlsplit(url).path
+            if path == "/3/search/tv":
+                parameters = urllib.parse.parse_qs(
+                    urllib.parse.urlsplit(url).query
+                )
+                search_queries.append(parameters)
+                if parameters.get("first_air_date_year") == ["1969"]:
+                    return {"results": []}
+                return {
+                    "results": [
+                        {
+                            "id": 90003,
+                            "name": "Example Mystery",
+                            "first_air_date": "1970-12-16",
+                        }
+                    ]
+                }
+            if path == "/3/tv/90003":
+                return {
+                    "name": "Example Mystery",
+                    "first_air_date": "1970-12-16",
+                }
+            if path == "/3/tv/90003/season/1":
+                return {
+                    "episodes": [
+                        {"episode_number": 1, "name": "Pilot"},
+                    ]
+                }
+            raise AssertionError(path)
+
+        http.json_handler = handler
+        provider = TmdbProvider(api_key="secret", http=http)
+        service = LookupService(
+            "tv",
+            provider=provider,
+            provider_name="tmdb",
+            selector=lambda matches: matches[0],
+        )
+        query = LookupQuery(
+            "tv",
+            "Example Mystery",
+            year=1969,
+            season=1,
+            episode=1,
+        )
+
+        result = service.resolve(query)
+
+        self.assertEqual(
+            result.display_title,
+            "Example Mystery (1970) S01E01 - Pilot",
+        )
+        self.assertEqual(len(search_queries), 2)
+        self.assertEqual(
+            search_queries[0].get("first_air_date_year"),
+            ["1969"],
+        )
+        self.assertNotIn("first_air_date_year", search_queries[1])
+
     def test_reports_missing_credentials_and_episode(self) -> None:
         provider = TmdbProvider(http=FakeHttp())
         with self.assertRaisesRegex(LookupError, "credentials"):

@@ -423,6 +423,17 @@ class TmdbProvider(Provider):
             _require_object(payload, "TMDB search response").get("results"),
             "TMDB search results",
         )
+        if (
+            query.media_type == "tv"
+            and query.year is not None
+            and not results
+        ):
+            parameters.pop("first_air_date_year", None)
+            payload = self._json("/3/search/tv", parameters)
+            results = _require_list(
+                _require_object(payload, "TMDB search response").get("results"),
+                "TMDB search results",
+            )
         matches: list[ProviderMatch] = []
         for raw in results:
             item = _require_object(raw, "TMDB search result")
