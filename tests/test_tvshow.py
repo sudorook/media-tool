@@ -88,6 +88,91 @@ class DestinationTests(unittest.TestCase):
                 / "Example Mystery (1969) S00E01 Pilot.mkv",
             )
 
+    def test_root_part_names_inherit_show_title_for_lookup(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "Example Explorer (1982)"
+            root.mkdir()
+            sources = tuple(
+                root / f"Example Explorer (1982) Part {part}.mkv"
+                for part in (1, 2, 3)
+            )
+            for source in sources:
+                source.write_bytes(b"video")
+            organizer = TvshowOrganizer(root)
+            queries: list[str] = []
+
+            def lookup(title: str) -> TitleMetadata:
+                queries.append(title)
+                return TitleMetadata(title, "tvdb", "90010")
+
+            organizer.analyze(sources, title_lookup=lookup)
+            plan = build_rename_plan(
+                root,
+                is_tv=True,
+                sources=sources,
+                destination_builder=organizer.destination,
+                title_lookup=lookup,
+                title_fallback=organizer.default_title,
+            )
+
+            self.assertFalse(plan.errors, plan.errors)
+            self.assertEqual(
+                set(queries),
+                {
+                    "Example Explorer (1982) S01E01",
+                    "Example Explorer (1982) S01E02",
+                    "Example Explorer (1982) S01E03",
+                },
+            )
+            canonical = parent / "Example Explorer (1982) [tvdbid=90010]"
+            destinations = {
+                operation.source.name: operation.destination
+                for operation in plan.operations
+            }
+            for part, source in enumerate(sources, start=1):
+                expected_name = f"Example Explorer (1982) S01E0{part}.mkv"
+                self.assertEqual(
+                    destinations[source.name],
+                    canonical / "Season 1" / expected_name,
+                )
+
+    def test_root_episodes_inherit_show_title_for_lookup(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            show_name = "Example Family: Life's Still Example (2026)"
+            root = parent / show_name
+            root.mkdir()
+            source = root / "S01E01.mkv"
+            source.write_bytes(b"video")
+            organizer = TvshowOrganizer(root)
+            queries: list[str] = []
+
+            def lookup(title: str) -> TitleMetadata:
+                queries.append(title)
+                return TitleMetadata(title, "tvdb", "888")
+
+            organizer.analyze((source,), title_lookup=lookup)
+            plan = build_rename_plan(
+                root,
+                is_tv=True,
+                sources=(source,),
+                destination_builder=organizer.destination,
+                title_lookup=lookup,
+                title_fallback=organizer.default_title,
+            )
+
+            self.assertFalse(plan.errors, plan.errors)
+            self.assertEqual(
+                set(queries),
+                {f"{show_name} S01E01"},
+            )
+            canonical = parent / f"{show_name} [tvdbid=888]"
+            self.assertEqual(
+                plan.operations[0].destination,
+                canonical / "Season 1" / f"{show_name} S01E01.mkv",
+            )
+
     def test_moves_subtitles_and_audio_with_the_episode(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

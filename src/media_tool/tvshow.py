@@ -33,11 +33,16 @@ class TvshowOrganizer(FolderOrganizer):
     """Build and execute sorted TV-show destinations for one target root."""
 
     def default_title(self, source: Path) -> str | None:
-        """Inherit a show title from a season directory's parent."""
+        """Inherit a show title from the target root or season parent."""
 
-        if not is_season_directory(source.parent.name):
+        parent = source.parent
+        if is_season_directory(parent.name):
+            title_source = parent.parent
+        elif parent == self.root:
+            title_source = parent
+        else:
             return None
-        title = strip_provider_tags(source.parent.parent.name)
+        title = strip_provider_tags(title_source.name)
         title = " ".join(title.split()).strip(" .")
         return title or None
 

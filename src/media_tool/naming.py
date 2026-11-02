@@ -875,6 +875,11 @@ def cleanup_title(value: str, *, is_tv: bool = False) -> str:
                 )
             ):
                 seasonless_episode_index = candidate_index
+                if (
+                    candidate_index > 0
+                    and _token_key(kept[candidate_index - 1].text) == "part"
+                ):
+                    dropped.add(candidate_index - 1)
             break
     rendered: list[tuple[int, str]] = []
 

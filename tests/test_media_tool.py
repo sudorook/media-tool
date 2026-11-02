@@ -358,6 +358,21 @@ class FilenameNormalizationTests(unittest.TestCase):
             "Show.Episode.12.5.1080p.mkv", "Show Episode 12.5.mkv"
         )
 
+    def test_tv_part_numbers_become_season_one_episodes(self) -> None:
+        cases = {
+            "Example Explorer (1982) Part 1.mkv": "Example Explorer (1982) S01E01.mkv",
+            "Example Explorer (1982) Part 2.mkv": "Example Explorer (1982) S01E02.mkv",
+            "Example Explorer (1982) Part 3.mkv": "Example Explorer (1982) S01E03.mkv",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assert_normalizes(source, expected, is_tv=True)
+
+        self.assert_normalizes(
+            "Example Explorer (1982) Part 1.mkv",
+            "Example Explorer (1982) Part 1.mkv",
+        )
+
     def test_common_release_tag_variants(self) -> None:
         self.assert_normalizes(
             "Movie.2020.Blu-Ray.2160p.mkv", "Movie (2020).mkv"
