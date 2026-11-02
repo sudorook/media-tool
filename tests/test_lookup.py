@@ -1071,6 +1071,104 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(provider.api_key, "file-key")
         self.assertEqual(provider.pin, "file-pin")
 
+    def test_factory_reads_credentials_from_xdg_config(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config_directory = Path(directory, "media-tool")
+            config_directory.mkdir()
+            (config_directory / "tmdb-read-access-token").write_text(
+                "xdg-token\n", encoding="utf-8"
+            )
+            (config_directory / "tmdb-api-key").write_text(
+                "xdg-key\n", encoding="utf-8"
+            )
+            (config_directory / "tvdb-api-key").write_text(
+                "xdg-tvdb-key\n", encoding="utf-8"
+            )
+            (config_directory / "tvdb-pin").write_text(
+                "xdg-pin\n", encoding="utf-8"
+            )
+            with patch.dict(
+                os.environ,
+                {"XDG_CONFIG_HOME": directory},
+                clear=True,
+            ):
+                tmdb_service = create_lookup_service("movie", "tmdb")
+                tvdb_service = create_lookup_service("tv", "tvdb")
+
+        tmdb_provider = tmdb_service.provider
+        self.assertIsInstance(tmdb_provider, TmdbProvider)
+        assert isinstance(tmdb_provider, TmdbProvider)
+        self.assertEqual(tmdb_provider.read_access_token, "xdg-token")
+        self.assertEqual(tmdb_provider.api_key, "xdg-key")
+
+        tvdb_provider = tvdb_service.provider
+        self.assertIsInstance(tvdb_provider, TvdbProvider)
+        assert isinstance(tvdb_provider, TvdbProvider)
+        self.assertEqual(tvdb_provider.api_key, "xdg-tvdb-key")
+        self.assertEqual(tvdb_provider.pin, "xdg-pin")
+
+    def test_factory_uses_home_config_when_xdg_config_home_is_unset(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config_directory = Path(directory, ".config", "media-tool")
+            config_directory.mkdir(parents=True)
+            (config_directory / "tmdb-api-key").write_text(
+                "home-key\n", encoding="utf-8"
+            )
+            with patch.dict(
+                os.environ,
+                {"HOME": directory},
+                clear=True,
+            ):
+                service = create_lookup_service("movie", "tmdb")
+
+        provider = service.provider
+        self.assertIsInstance(provider, TmdbProvider)
+        assert isinstance(provider, TmdbProvider)
+        self.assertEqual(provider.api_key, "home-key")
+
+    def test_explicit_credential_file_takes_precedence_over_xdg_file(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config_directory = Path(directory, "config", "media-tool")
+            config_directory.mkdir(parents=True)
+            (config_directory / "tmdb-api-key").write_text(
+                "xdg-key\n", encoding="utf-8"
+            )
+            explicit_path = Path(directory, "explicit-key")
+            explicit_path.write_text("explicit-key\n", encoding="utf-8")
+            with patch.dict(
+                os.environ,
+                {
+                    "XDG_CONFIG_HOME": str(Path(directory, "config")),
+                    "TMDB_API_KEY_FILE": str(explicit_path),
+                },
+                clear=True,
+            ):
+                service = create_lookup_service("movie", "tmdb")
+
+        provider = service.provider
+        self.assertIsInstance(provider, TmdbProvider)
+        assert isinstance(provider, TmdbProvider)
+        self.assertEqual(provider.api_key, "explicit-key")
+
+    def test_reports_empty_credential_in_xdg_config(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config_directory = Path(directory, "media-tool")
+            config_directory.mkdir()
+            (config_directory / "tvdb-api-key").write_text(
+                " \n\t", encoding="utf-8"
+            )
+            with patch.dict(
+                os.environ,
+                {"XDG_CONFIG_HOME": directory},
+                clear=True,
+            ):
+                with self.assertRaisesRegex(LookupError, "is empty"):
+                    create_lookup_service("tv", "tvdb")
+
     def test_direct_credentials_take_precedence_over_files(self) -> None:
         missing = "/nonexistent/media-tool/credential"
         with patch.dict(
@@ -1126,11 +1224,16 @@ class ConfigurationTests(unittest.TestCase):
                     create_lookup_service("tv", "tvdb")
 
     def test_factory_allows_web_only_without_credentials(self) -> None:
-        with patch.dict(os.environ, {}, clear=True):
-            service = create_lookup_service(
-                "tv",
-                "tvdb",
-                web_fallback=True,
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(
+                os.environ,
+                {"XDG_CONFIG_HOME": directory},
+                clear=True,
+            ):
+                service = create_lookup_service(
+                    "tv",
+                    "tvdb",
+                    web_fallback=True,
                 )
         self.assertIsNone(service.provider)
         self.assertIsNotNone(service.fallback)
@@ -1140,9 +1243,14 @@ class ConfigurationTests(unittest.TestCase):
             create_lookup_service("movie", "tvdb")
 
     def test_factory_rejects_missing_credentials_without_fallback(self) -> None:
-        with patch.dict(os.environ, {}, clear=True):
-            with self.assertRaisesRegex(LookupError, "credentials"):
-                create_lookup_service("movie", "tmdb")
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(
+                os.environ,
+                {"XDG_CONFIG_HOME": directory},
+                clear=True,
+            ):
+                with self.assertRaisesRegex(LookupError, "credentials"):
+                    create_lookup_service("movie", "tmdb")
 
 
 class HttpClientTests(unittest.TestCase):

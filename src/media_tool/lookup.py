@@ -1174,14 +1174,33 @@ class LookupService:
         )
 
 
+def _default_credential_path(name: str) -> Path:
+    config_home = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    root = Path(config_home) if config_home else Path.home() / ".config"
+    return root / "media-tool" / name.lower().replace("_", "-")
+
+
 def _credential_from_environment(name: str) -> str | None:
     value = os.environ.get(name, "").strip()
     if value:
         return value
+
     file_name = f"{name}_FILE"
     file_path = os.environ.get(file_name, "").strip()
     if not file_path:
-        return None
+        path = _default_credential_path(name)
+        try:
+            value = path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            raise LookupError(
+                f"cannot read {name} credential file {str(path)!r}: {error}"
+            ) from error
+        if not value:
+            raise LookupError(f"{name} credential file {str(path)!r} is empty")
+        return value
+
     try:
         value = Path(file_path).read_text(encoding="utf-8").strip()
     except OSError as error:
@@ -1233,11 +1252,16 @@ def create_lookup_service(
         provider = _tmdb_from_environment(http)
         hint = (
             "set TMDB_READ_ACCESS_TOKEN, TMDB_READ_ACCESS_TOKEN_FILE, "
-            "TMDB_API_KEY, or TMDB_API_KEY_FILE"
+            "TMDB_API_KEY, or TMDB_API_KEY_FILE, or create "
+            "tmdb-read-access-token or tmdb-api-key under "
+            "$XDG_CONFIG_HOME/media-tool"
         )
     elif provider_name == "tvdb":
         provider = _tvdb_from_environment(http)
-        hint = "set TVDB_API_KEY or TVDB_API_KEY_FILE"
+        hint = (
+            "set TVDB_API_KEY or TVDB_API_KEY_FILE, or create "
+            "tvdb-api-key under $XDG_CONFIG_HOME/media-tool"
+        )
     else:
         raise LookupError(f"unsupported provider {provider_name!r}")
 
