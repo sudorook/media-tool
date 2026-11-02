@@ -68,6 +68,121 @@ class DestinationTests(unittest.TestCase):
                 root / "Show (2020)" / "Season 1",
             )
 
+    def test_language_only_subtitles_follow_unique_episode(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            episode = root / "Example Anthology 1"
+            subs = episode / "Subs"
+            subs.mkdir(parents=True)
+            video = (
+                episode
+                / "Example Anthology.01.(Complete-Multisubs).1080p.BRRip.x264-RELGROUP.mp4"
+            )
+            video.write_bytes(b"video")
+            (episode / "Sample 1.mp4").write_bytes(b"sample")
+            languages = {
+                "ENG": "en",
+                "FRE": "fr",
+                "GRE": "el",
+                "ITA": "it",
+                "POR": "pt",
+                "SPA": "es",
+            }
+            for code in languages:
+                (subs / f"{code}.srt").write_bytes(b"subtitle")
+            sources = tuple(
+                sorted(path for path in root.rglob("*") if path.is_file())
+            )
+            organizer = TvshowOrganizer(root)
+            title_lookup = lambda title: TitleMetadata(
+                "Example Anthology (1988) S01E01",
+                "tvdb",
+                "42",
+            )
+
+            organizer.analyze(sources, title_lookup=title_lookup)
+            plan = build_rename_plan(
+                root,
+                is_tv=True,
+                sources=sources,
+                destination_builder=organizer.destination,
+                title_lookup=title_lookup,
+            )
+
+            self.assertFalse(plan.errors)
+            destinations = {
+                operation.source.name: operation.destination
+                for operation in plan.operations
+            }
+            show_root = root / "Example Anthology (1988) [tvdbid=42]"
+            for code, language in languages.items():
+                self.assertEqual(
+                    destinations[f"{code}.srt"],
+                    show_root
+                    / "Season 1"
+                    / f"Example Anthology (1988) S01E01.{language}.srt",
+                )
+
+    def test_language_only_vobsub_pair_follows_episode(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subs = root / "Subs"
+            subs.mkdir()
+            video = root / "Show.S01E01.mkv"
+            video.write_bytes(b"video")
+            (subs / "ENG.sub").write_bytes(b"subtitle")
+            (subs / "ENG.idx").write_bytes(b"index")
+            sources = (video, subs / "ENG.sub", subs / "ENG.idx")
+            organizer = TvshowOrganizer(root)
+
+            organizer.analyze(sources)
+            plan = build_rename_plan(
+                root,
+                is_tv=True,
+                sources=sources,
+                destination_builder=organizer.destination,
+            )
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(
+                {
+                    operation.destination.name
+                    for operation in plan.operations
+                    if operation.source.suffix in {".sub", ".idx"}
+                },
+                {"Show S01E01.en.sub", "Show S01E01.en.idx"},
+            )
+
+    def test_rejects_ambiguous_language_only_subtitles(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subs = root / "Subs"
+            subs.mkdir()
+            videos = (root / "Show.S01E01.mkv", root / "Show.S01E02.mkv")
+            for video in videos:
+                video.write_bytes(b"video")
+            subtitle = subs / "ENG.srt"
+            subtitle.write_bytes(b"subtitle")
+            sources = (*videos, subtitle)
+            organizer = TvshowOrganizer(root)
+
+            organizer.analyze(sources)
+            plan = build_rename_plan(
+                root,
+                is_tv=True,
+                sources=sources,
+                destination_builder=organizer.destination,
+            )
+
+            self.assertTrue(
+                any(
+                    "language-only companion has no unique sibling video"
+                    in error
+                    for error in plan.errors
+                ),
+                plan.errors,
+            )
+
     def test_reuses_show_root_without_duplicate_year(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -457,6 +457,74 @@ class SubtitleFlowTests(PrepareHarness):
                     [f"Show S01E{episode}.en.srt"],
                 )
 
+    def test_tvshow_moves_language_only_subtitle_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            replacements = {}
+            for number in ("1", "2"):
+                episode = root / f"Example Anthology {number}"
+                subs = episode / "Subs"
+                subs.mkdir(parents=True)
+                (episode / f"Sample {number}.mp4").write_bytes(b"sample")
+                (episode / f"Example Anthology.{int(number):02d}.(Complete-Multisubs).1080p.BRRip.x264-RELGROUP.mp4").write_bytes(b"video")
+                for code in ("ENG", "FRE", "GRE", "ITA", "POR", "SPA"):
+                    (subs / f"{code}.srt").write_bytes(b"subtitle")
+                replacements[f"Example Anthology S01E{int(number):02d}"] = (
+                    f"Example Anthology (1988) S01E{int(number):02d}"
+                )
+            service = FakeLookupService(
+                replacements,
+                provider="tvdb",
+                identifier="42",
+            )
+            plans: list[EmbedPlan] = []
+
+            def execute(plan: EmbedPlan) -> SimpleNamespace:
+                plans.append(plan)
+                return SimpleNamespace(
+                    output=plan.output,
+                    backup_dir=plan.video.parent / "backup",
+                )
+
+            with patch(
+                "media_tool.subtitles.probe_media",
+                side_effect=self._probe,
+            ), patch(
+                "media_tool.prepare_cli.execute_embed_plan",
+                side_effect=execute,
+            ):
+                status, _, stderr = self.run_cli(
+                    root,
+                    ["--type", "tvshow", "--lookup"],
+                    service=service,
+                    actual_embed=True,
+                )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertNotIn("lookup title is empty", stderr)
+            self.assertEqual(len(plans), 2)
+            expected_languages = {"en", "fr", "el", "it", "pt", "es"}
+            for plan in plans:
+                self.assertEqual(
+                    plan.video.parent,
+                    root / "Example Anthology (1988) [tvdbid=42]" / "Season 1",
+                )
+                self.assertEqual(
+                    {
+                        source.path.suffix
+                        for source in plan.sources
+                    },
+                    {".srt"},
+                )
+                self.assertEqual(len(plan.sources), 6)
+                self.assertTrue(
+                    all(
+                        source.path.stem.rsplit(".", 1)[-1]
+                        in expected_languages
+                        for source in plan.sources
+                    )
+                )
+
     def test_post_tvshow_move_matching_for_separate_episodes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
