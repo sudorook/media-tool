@@ -34,6 +34,7 @@ from media_tool.metadata import (
     execute_strip_plan,
 )
 from media_tool.probe import (
+    ChapterInfo,
     MediaInfo,
     MediaProbeError,
     StreamDisposition,
@@ -75,6 +76,7 @@ def make_plan(
     output_format: str = "matroska",
     streams: tuple[StreamInfo, ...] = (),
     keep: bool = False,
+    chapters: tuple[ChapterInfo, ...] = (),
 ) -> StripPlan:
     return StripPlan(
         source=source,
@@ -82,6 +84,7 @@ def make_plan(
         output_format=output_format,
         streams=streams,
         options=StripOptions(keep=keep),
+        chapters=chapters,
     )
 
 
@@ -325,7 +328,37 @@ class CommandTests(unittest.TestCase):
                 "mimetype=application/octet-stream",
             ],
         )
-        self.assertIn("0", command[command.index("-map") + 1])
+        map_index = command.index("-map")
+        self.assertEqual(command[map_index : map_index + 2], ["-map", "0"])
+
+    def test_preserves_chapter_titles_while_stripping_global_metadata(
+        self,
+    ) -> None:
+        source = Path("/media/Movie.2020.mkv")
+        plan = make_plan(
+            source,
+            chapters=(
+                ChapterInfo(title="Chapter One"),
+                ChapterInfo(title="Chapter Two"),
+            ),
+        )
+
+        command = build_strip_ffmpeg_command(plan)
+
+        self.assertIn(
+            ["-metadata:c:0", "title=Chapter One"],
+            [
+                command[index : index + 2]
+                for index in range(len(command) - 1)
+            ],
+        )
+        self.assertIn(
+            ["-metadata:c:1", "title=Chapter Two"],
+            [
+                command[index : index + 2]
+                for index in range(len(command) - 1)
+            ],
+        )
 
     def test_non_matroska_output_omits_attachment_mimetypes(self) -> None:
         source = Path("/media/Movie.2020.mp4")

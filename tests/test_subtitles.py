@@ -570,7 +570,7 @@ class CommandTests(unittest.TestCase):
             self.assertIn("0:a?", command)
             self.assertIn("0:t?", command)
             self.assertFalse(any(value.startswith("-c:s:") for value in command))
-            self.assertNotIn("-map 0", command)
+            self.assertNotIn(("-map", "0"), zip(command, command[1:]))
 
     def test_default_replaces_existing_default(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

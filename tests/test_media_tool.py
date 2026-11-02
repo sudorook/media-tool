@@ -496,6 +496,161 @@ class RenamePlanTests(unittest.TestCase):
                 ),
             )
 
+    def test_rejects_conflicting_directory_operations(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "uploader"
+            root.mkdir()
+            source = root / "Movie.2020.mkv"
+            source.write_bytes(b"video")
+            first = parent / "Movie (2020)"
+            second = parent / "Movie (2021)"
+
+            def destination_builder(
+                path: Path,
+                name: str,
+                metadata: TitleMetadata | None,
+            ) -> PlannedDestination:
+                del path, metadata
+                return PlannedDestination(
+                    path=first / name,
+                    directory_operations=(
+                        RenameOperation(source=root, destination=first),
+                        RenameOperation(source=root, destination=second),
+                    ),
+                )
+
+            plan = build_rename_plan(
+                root,
+                destination_builder=destination_builder,
+            )
+
+            self.assertTrue(plan.errors)
+            self.assertIn("conflicting directory renames", plan.errors[0])
+            self.assertEqual(plan.operations, ())
+            self.assertEqual(source.read_bytes(), b"video")
+
+    def test_rejects_missing_directory_source(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "uploader"
+            root.mkdir()
+            source = root / "Movie.2020.mkv"
+            source.write_bytes(b"video")
+            missing = parent / "missing"
+            destination_root = parent / "Movie (2020)"
+
+            def destination_builder(
+                path: Path,
+                name: str,
+                metadata: TitleMetadata | None,
+            ) -> PlannedDestination:
+                del path, metadata
+                return PlannedDestination(
+                    path=destination_root / name,
+                    directory_operations=(
+                        RenameOperation(
+                            source=missing,
+                            destination=destination_root,
+                        ),
+                    ),
+                )
+
+            plan = build_rename_plan(
+                root,
+                destination_builder=destination_builder,
+            )
+
+            self.assertTrue(plan.errors)
+            self.assertIn("directory source does not exist", plan.errors[0])
+            self.assertEqual(plan.operations, ())
+
+    def test_rejects_existing_directory_destination(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "uploader"
+            root.mkdir()
+            source = root / "Movie.2020.mkv"
+            source.write_bytes(b"video")
+            destination_root = parent / "Movie (2020)"
+            destination_root.mkdir()
+
+            def destination_builder(
+                path: Path,
+                name: str,
+                metadata: TitleMetadata | None,
+            ) -> PlannedDestination:
+                del path, metadata
+                return PlannedDestination(
+                    path=destination_root / name,
+                    directory_operations=(
+                        RenameOperation(
+                            source=root,
+                            destination=destination_root,
+                        ),
+                    ),
+                )
+
+            plan = build_rename_plan(
+                root,
+                destination_builder=destination_builder,
+            )
+
+            self.assertTrue(plan.errors)
+            self.assertIn("would overwrite existing", plan.errors[0])
+            self.assertEqual(plan.operations, ())
+            self.assertEqual(source.read_bytes(), b"video")
+
+    def test_execute_rename_plan_rejects_directory_operations(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "uploader"
+            source.mkdir()
+            destination = root / "Movie (2020)"
+            plan = RenamePlan(
+                operations=(),
+                errors=(),
+                directory_operations=(
+                    RenameOperation(
+                        source=source,
+                        destination=destination,
+                    ),
+                ),
+            )
+
+            with self.assertRaisesRegex(
+                ValueError,
+                "directory operations require an organization executor",
+            ):
+                execute_rename_plan(plan)
+
+    def test_rejects_broken_symlink_destination(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Movie.2020.mkv"
+            source.write_bytes(b"video")
+            destination = root / "Movie (2020).mkv"
+            destination.symlink_to(root / "missing.mkv")
+
+            plan = build_rename_plan(root)
+
+            self.assertTrue(plan.errors)
+            self.assertIn("would overwrite existing", plan.errors[0])
+            self.assertEqual(plan.operations, ())
+            self.assertEqual(source.read_bytes(), b"video")
+
+    def test_ignores_hidden_media(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            hidden = root / ".Movie.2020.mkv"
+            hidden.write_bytes(b"hidden")
+
+            plan = build_rename_plan(root)
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(plan.operations, ())
+            self.assertEqual(hidden.read_bytes(), b"hidden")
+
     def test_rejects_empty_cleaned_stem(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

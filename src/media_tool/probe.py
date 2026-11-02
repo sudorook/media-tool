@@ -15,7 +15,8 @@ from typing import Any
 _PROBE_ENTRIES = (
     "stream=index,codec_type,codec_name,width,height,field_order,"
     "channels,channel_layout:stream_disposition=default,attached_pic:"
-    "stream_tags=language,title,mimetype,filename:format=format_name"
+    "stream_tags=language,title,mimetype,filename:format=format_name:"
+    "chapter=start_time,end_time:chapter_tags=title"
 )
 _INTERLACED_FIELD_ORDERS = frozenset(
     {"bb", "bt", "bottom_first", "tb", "top_first", "tt"}
@@ -84,11 +85,21 @@ class StreamInfo:
 
 
 @dataclass(frozen=True)
+class ChapterInfo:
+    """Relevant FFprobe chapter metadata."""
+
+    start_time: str | None = None
+    end_time: str | None = None
+    title: str | None = None
+
+
+@dataclass(frozen=True)
 class MediaInfo:
     """Typed information returned by one FFprobe invocation."""
 
     streams: tuple[StreamInfo, ...]
     format_name: str | None = None
+    chapters: tuple[ChapterInfo, ...] = ()
 
 
 def _optional_int(value: object, field: str) -> int | None:
@@ -200,6 +211,31 @@ def _parse_stream(raw: Any, position: int) -> StreamInfo:
     )
 
 
+def _parse_chapter(value: object, position: int) -> ChapterInfo:
+    if not isinstance(value, dict):
+        raise MediaProbeError(
+            f"FFprobe chapter {position} is not an object"
+        )
+    tags_raw = value.get("tags")
+    if tags_raw is not None and not isinstance(tags_raw, dict):
+        raise MediaProbeError(
+            f"FFprobe chapter {position} has invalid tags"
+        )
+    tags = (
+        {
+            str(key).casefold(): tag_value
+            for key, tag_value in tags_raw.items()
+        }
+        if isinstance(tags_raw, dict)
+        else {}
+    )
+    return ChapterInfo(
+        start_time=_optional_str(value.get("start_time"), "chapter start_time"),
+        end_time=_optional_str(value.get("end_time"), "chapter end_time"),
+        title=_optional_str(tags.get("title"), "chapter title"),
+    )
+
+
 def probe_media(
     path: str | Path,
     *,
@@ -271,6 +307,13 @@ def probe_media(
         _parse_stream(stream, position)
         for position, stream in enumerate(streams_raw)
     )
+    chapters_raw = payload.get("chapters")
+    if chapters_raw is not None and not isinstance(chapters_raw, list):
+        raise MediaProbeError("ffprobe JSON chapters is not a list")
+    chapters = tuple(
+        _parse_chapter(chapter, position)
+        for position, chapter in enumerate(chapters_raw or [])
+    )
     format_raw = payload.get("format")
     if format_raw is not None and not isinstance(format_raw, dict):
         raise MediaProbeError("ffprobe JSON format is not an object")
@@ -279,7 +322,11 @@ def probe_media(
         if isinstance(format_raw, dict)
         else None
     )
-    return MediaInfo(streams=streams, format_name=format_name)
+    return MediaInfo(
+        streams=streams,
+        format_name=format_name,
+        chapters=chapters,
+    )
 
 
 def _default_or_first(streams: list[StreamInfo]) -> StreamInfo | None:

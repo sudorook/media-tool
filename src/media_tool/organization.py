@@ -180,13 +180,23 @@ class FolderOrganizer:
             if source != operation.destination:
                 rebased.append((operation, rebased_operation))
 
-        completed = execute_rename_plan(
-            RenamePlan(
-                operations=tuple(operation for _, operation in rebased),
-                errors=(),
-            ),
-            create_parents=True,
-        )
+        try:
+            completed = execute_rename_plan(
+                RenamePlan(
+                    operations=tuple(operation for _, operation in rebased),
+                    errors=(),
+                ),
+                create_parents=True,
+            )
+        except RenameExecutionError as error:
+            original_completed = tuple(
+                original
+                for original, _ in rebased[: len(error.completed)]
+            )
+            raise RenameExecutionError(
+                str(error),
+                original_completed,
+            ) from error
         original_completed = tuple(
             original for original, _ in rebased[: len(completed)]
         )

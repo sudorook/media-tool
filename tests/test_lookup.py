@@ -684,6 +684,30 @@ class ServiceTests(unittest.TestCase):
             service.resolve(LookupQuery("movie", "Movie", year=2020))
         self.assertEqual(fallback.queries, [])
 
+    def test_selector_returning_foreign_match_cancels(self) -> None:
+        matches = (ProviderMatch("tmdb", "1", "Other", 2020),)
+        foreign = ProviderMatch("tmdb", "2", "Foreign", 2020)
+        provider = FakeProvider(
+            "tmdb",
+            matches=matches,
+            result=self.make_result(),
+        )
+        fallback = FakeProvider("tmdb-web")
+        service = LookupService(
+            "movie",
+            provider=provider,
+            provider_name="tmdb",
+            fallback=fallback,
+            selector=lambda values: foreign,
+        )
+
+        with self.assertRaisesRegex(
+            LookupCancelled,
+            "selected lookup match is not in the results",
+        ):
+            service.resolve(LookupQuery("movie", "Movie", year=2020))
+        self.assertEqual(fallback.queries, [])
+
     def test_falls_back_after_search_or_detail_failure(self) -> None:
         result = LookupResult("tmdb-web", "1", "movie", "Movie", 2020)
         provider = FakeProvider(

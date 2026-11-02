@@ -113,6 +113,26 @@ class ProbeMediaTests(unittest.TestCase):
         self.assertTrue(info.streams[1].disposition.default)
         self.assertEqual(info.format_name, "matroska,webm")
 
+    def test_parses_chapter_titles(self) -> None:
+        info = self.run_probe(
+            {
+                "streams": [],
+                "chapters": [
+                    {
+                        "start_time": "0.000000",
+                        "end_time": "0.500000",
+                        "tags": {"title": "Chapter One"},
+                    }
+                ],
+                "format": {"format_name": "matroska,webm"},
+            }
+        )
+
+        self.assertEqual(len(info.chapters), 1)
+        self.assertEqual(info.chapters[0].start_time, "0.000000")
+        self.assertEqual(info.chapters[0].end_time, "0.500000")
+        self.assertEqual(info.chapters[0].title, "Chapter One")
+
     def test_empty_and_mixed_case_tags(self) -> None:
         info = self.run_probe(
             {

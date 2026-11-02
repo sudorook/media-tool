@@ -14,6 +14,7 @@ python3Packages.buildPythonApplication {
     fileset = lib.fileset.unions [
       ./pyproject.toml
       ./src
+      ./tests/test_integration.py
       ./tests/test_lookup.py
       ./tests/test_lookup_cli.py
       ./tests/test_main_cli.py
@@ -38,6 +39,10 @@ python3Packages.buildPythonApplication {
   dependencies = [
     python3Packages.charset-normalizer
     python3Packages.pycountry
+  ];
+
+  nativeCheckInputs = [
+    ffmpeg-headless
   ];
 
   makeWrapperArgs = [

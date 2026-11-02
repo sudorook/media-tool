@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import os
+import shutil
 import tempfile
 import unittest
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
@@ -938,6 +939,48 @@ class RollbackTests(PrepareHarness):
             self.assertFalse((root / "Show S01E01.mkv").exists())
             self.assertFalse(tuple(root.parent.glob("backup_*")))
 
+    def test_mid_file_failure_after_directory_rename_restores_tree(self) -> None:
+        service = FakeLookupService(
+            {
+                "Show S01E01": "Show (2020) S01E01",
+                "Show S01E02": "Show (2020) S01E02",
+            },
+            provider="tvdb",
+            identifier="42",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "Show"
+            root.mkdir()
+            originals = {
+                "Show.S01E01.mkv": b"first original",
+                "Show.S01E02.mkv": b"second original",
+            }
+            for name, data in originals.items():
+                (root / name).write_bytes(data)
+            canonical = parent / "Show (2020) [tvdbid=42]"
+            failed_source = canonical / "Show.S01E02.mkv"
+            original_rename = Path.rename
+
+            def fail_second_rename(source: Path, target: Path) -> None:
+                if source == failed_source:
+                    raise OSError("injected rename failure")
+                original_rename(source, target)
+
+            with patch.object(Path, "rename", new=fail_second_rename):
+                status, _, stderr = self.run_cli(
+                    root,
+                    ["--type", "tvshow", "--lookup"],
+                    service=service,
+                )
+
+            self.assertEqual(status, 1)
+            self.assertIn("Rolled back completed renames", stderr)
+            self.assertIn("injected rename failure", stderr)
+            self.assertFalse(canonical.exists())
+            for name, data in originals.items():
+                self.assertEqual((root / name).read_bytes(), data)
+
     def test_failure_restores_external_subtitles(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1060,6 +1103,81 @@ class RollbackTests(PrepareHarness):
             self.assertIn(
                 b"partial output",
                 [path.read_bytes() for path in artifacts],
+            )
+
+    def test_backup_failure_restores_renamed_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "library"
+            root.mkdir()
+            originals = {
+                "Show s01e01.mkv": b"first original",
+                "Show s01e02.mkv": b"second original",
+            }
+            for name, data in originals.items():
+                (root / name).write_bytes(data)
+            original_copy = shutil.copy2
+            copies = 0
+
+            def copy_with_failure(
+                source: Path,
+                destination: Path,
+            ) -> Path | str:
+                nonlocal copies
+                copies += 1
+                if copies == 2:
+                    raise OSError("injected copy failure")
+                return original_copy(source, destination)
+
+            with (
+                patch(
+                    "media_tool.prepare_transaction.os.link",
+                    side_effect=OSError("links unavailable"),
+                ),
+                patch(
+                    "media_tool.prepare_transaction.shutil.copy2",
+                    side_effect=copy_with_failure,
+                ),
+            ):
+                status, _, stderr = self.run_cli(
+                    root,
+                    ["--type", "tv"],
+                )
+
+            self.assertEqual(status, 1)
+            self.assertIn("cannot back up prepare sources", stderr)
+            self.assertIn("injected copy failure", stderr)
+            self.assertFalse(tuple(parent.glob("backup_*")))
+            for name, data in originals.items():
+                self.assertEqual((root / name).read_bytes(), data)
+
+    def test_rollback_failure_retains_backup_and_reports(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "library"
+            root.mkdir()
+            source = root / "Show s01e01.mkv"
+            source.write_bytes(b"original")
+
+            with patch(
+                "media_tool.prepare_transaction.os.replace",
+                side_effect=OSError("injected restore failure"),
+            ):
+                status, _, stderr = self.run_cli(
+                    root,
+                    ["--type", "tv"],
+                    embed=lambda video, options: False,
+                )
+
+            self.assertEqual(status, 1)
+            self.assertIn("rollback failed", stderr)
+            self.assertIn("injected restore failure", stderr)
+            self.assertIn("backup directory retained:", stderr)
+            backups = tuple(parent.glob("backup_*"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(
+                (backups[0] / source.name).read_bytes(),
+                b"original",
             )
 
     def test_backup_is_opt_in_and_retains_original_sources(self) -> None:

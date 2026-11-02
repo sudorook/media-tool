@@ -18,7 +18,13 @@ from pathlib import Path
 from typing import Sequence
 
 from . import debugging
-from .probe import MediaInfo, MediaProbeError, StreamInfo, probe_media
+from .probe import (
+    ChapterInfo,
+    MediaInfo,
+    MediaProbeError,
+    StreamInfo,
+    probe_media,
+)
 
 _PROBE_SIZE = "1G"
 _ANALYZE_DURATION = "1G"
@@ -120,6 +126,7 @@ class StripPlan:
     output_format: str
     streams: tuple[StreamInfo, ...]
     options: StripOptions = StripOptions()
+    chapters: tuple[ChapterInfo, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -194,6 +201,7 @@ def build_strip_plan(
         output_format=output_format,
         streams=info.streams,
         options=options or StripOptions(),
+        chapters=info.chapters,
     )
 
 
@@ -333,6 +341,15 @@ def build_strip_ffmpeg_command(
                 ]
             )
             attachment_index += 1
+
+    for index, chapter in enumerate(plan.chapters):
+        if chapter.title:
+            command.extend(
+                [
+                    f"-metadata:c:{index}",
+                    f"title={chapter.title}",
+                ]
+            )
 
     command.extend(
         [
