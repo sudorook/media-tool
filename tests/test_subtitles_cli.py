@@ -126,7 +126,7 @@ output.write_bytes(b"remuxed media")
 
             result = self.run_cleanup(
                 root,
-                [video.name],
+                ["--backup", video.name],
                 bin_dir=bin_dir,
                 log=log,
             )
@@ -170,6 +170,26 @@ output.write_bytes(b"remuxed media")
             self.assertIn("handler_name=Portuguese (BR)", command)
             self.assertNotIn("language=bre", command)
 
+    def test_success_removes_backup_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            subtitle = root / "Movie.en.srt"
+            video.write_bytes(b"old")
+            subtitle.write_text("subtitle", encoding="utf-8")
+            bin_dir, _ = self.make_fake_tools(root)
+            log = root / "ffmpeg.json"
+
+            result = self.run_cleanup(
+                root,
+                [video.name],
+                bin_dir=bin_dir,
+                log=log,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(tuple(root.glob("backup_*")))
+
     def test_no_subtitles_is_noop_without_probe(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -202,7 +222,7 @@ output.write_bytes(b"remuxed media")
 
             result = self.run_cleanup(
                 root,
-                ["--force", video.name],
+                ["--force", "--backup", video.name],
                 bin_dir=bin_dir,
                 log=log,
             )

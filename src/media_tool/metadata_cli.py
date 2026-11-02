@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
+from . import debugging
 from .metadata import (
     MetadataError,
     MetadataExecutionError,
@@ -28,8 +29,15 @@ def _parser(prog: str = "strip-metadata") -> argparse.ArgumentParser:
     parser.add_argument(
         "-k",
         "--keep",
+        "--backup",
+        dest="keep",
         action="store_true",
         help="retain the original file as a timestamped backup",
+    )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="enable debug logging and preserve failed outputs",
     )
     parser.add_argument("input", type=Path, help="media or image file to strip")
     return parser
@@ -41,6 +49,19 @@ def main(
     prog: str = "strip-metadata",
 ) -> int:
     arguments = _parser(prog).parse_args(argv)
+    debugging.configure_debug(arguments.debug, prog)
+    debugging.set_anchor(arguments.input.parent)
+    debugging.LOGGER.debug("strip: input=%s keep=%s", arguments.input, arguments.keep)
+    try:
+        status = _strip(arguments)
+    except BaseException:
+        debugging.finish(1, "unhandled exception")
+        raise
+    debugging.finish(status)
+    return status
+
+
+def _strip(arguments: argparse.Namespace) -> int:
     try:
         plan = build_strip_plan(
             arguments.input,

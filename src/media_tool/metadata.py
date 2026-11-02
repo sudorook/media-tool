@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -16,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Sequence
 
+from . import debugging
 from .probe import MediaInfo, MediaProbeError, StreamInfo, probe_media
 
 _PROBE_SIZE = "1G"
@@ -179,6 +181,13 @@ def build_strip_plan(
     except MediaProbeError as error:
         raise MetadataError(str(error)) from error
     kind, output_format = _plan_kind(info, path)
+    debugging.LOGGER.debug(
+        "metadata: source=%s kind=%s format=%s streams=%d",
+        path,
+        kind,
+        output_format,
+        len(info.streams),
+    )
     return StripPlan(
         source=path,
         kind=kind,
@@ -405,6 +414,13 @@ def _run_command(
             f"cannot execute {command[0]}: {error}",
             command=command,
         ) from error
+    debugging.LOGGER.debug(
+        "metadata: command=%s exit=%d stdout=%r stderr=%r",
+        shlex.join(command),
+        completed.returncode,
+        completed.stdout,
+        completed.stderr,
+    )
     if completed.returncode != 0:
         detail = completed.stderr.strip() or "unknown error"
         raise MetadataExecutionError(
@@ -482,6 +498,14 @@ def execute_strip_plan(plan: StripPlan) -> StripResult:
             temporary_output,
             keep=plan.options.keep,
         )
+    except BaseException:
+        if temporary_output.exists():
+            debugging.preserve_artifact(
+                temporary_output,
+                label=f"{plan.source.name}.failed{temporary_output.suffix}",
+                anchor=plan.source.parent,
+            )
+        raise
     finally:
         if temporary_output.exists():
             temporary_output.unlink()

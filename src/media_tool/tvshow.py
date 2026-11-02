@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
 
-from .lookup import LookupError, parse_cleaned_title
+from .lookup import LookupCancelled, LookupError, parse_cleaned_title
 from .naming import (
     InvalidFilenameError,
     MediaKind,
@@ -94,6 +94,8 @@ class TvshowOrganizer(FolderOrganizer):
                         Path(normalized.name).stem,
                         "tv",
                     )
+            except LookupCancelled:
+                raise
             except (InvalidFilenameError, LookupError):
                 continue
             if query.season is None:

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
 
-from .lookup import LookupError, parse_cleaned_title
+from .lookup import LookupCancelled, LookupError, parse_cleaned_title
 from .naming import (
     InvalidFilenameError,
     MediaKind,
@@ -91,6 +91,8 @@ class MovieOrganizer(FolderOrganizer):
                     "movie",
                 )
                 identities.add((query.title.casefold(), query.year))
+            except LookupCancelled:
+                raise
             except (InvalidFilenameError, LookupError):
                 continue
 

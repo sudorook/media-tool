@@ -838,6 +838,28 @@ class LookupExecutionTests(CliHarness):
             self.assertIn("lookup failed", stderr)
             self.assertEqual(source.read_bytes(), b"unchanged")
 
+    def test_cancelled_movie_lookup_is_not_retried(self) -> None:
+        service = FakeLookupService(
+            error=LookupCancelled("lookup cancelled")
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Movie.2020.mkv"
+            source.write_bytes(b"unchanged")
+
+            status, stdout, stderr = self.run_cli(
+                root,
+                ["--type", "movie", "--lookup", "--provider", "tmdb"],
+                service=service,
+            )
+
+            self.assertEqual(status, 1)
+            self.assertEqual(stdout, "")
+            self.assertIn("lookup cancelled", stderr)
+            self.assertEqual(service.calls, ["Movie (2020)"])
+            self.confirm.assert_not_called()
+            self.assertEqual(source.read_bytes(), b"unchanged")
+
     def test_configuration_failure_is_reported(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

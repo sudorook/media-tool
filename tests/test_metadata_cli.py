@@ -76,6 +76,17 @@ class MetadataCliTests(unittest.TestCase):
             (Path("/media/Movie.mkv"), StripOptions(keep=True)),
         )
 
+    def test_backup_flag_retains_original(self) -> None:
+        status, _, _ = self.run_main(
+            ["--backup", "/media/Movie.mkv"],
+        )
+
+        self.assertEqual(status, 0)
+        self.assertEqual(
+            self.build.call_args.args,
+            (Path("/media/Movie.mkv"), StripOptions(keep=True)),
+        )
+
     def test_success_prints_retained_backup(self) -> None:
         result = StripResult(
             output=Path("/media/Movie.mkv"),

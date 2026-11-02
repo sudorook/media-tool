@@ -11,6 +11,8 @@ import sys
 from pathlib import Path
 from typing import Callable, Sequence
 
+from . import debugging
+
 from .lookup import (
     LookupCancelled,
     LookupError,
@@ -135,6 +137,11 @@ def _parser(prog: str = "vidname-cleanup") -> argparse.ArgumentParser:
         help="try static public provider pages when the API is unavailable",
     )
     parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="enable debug logging",
+    )
+    parser.add_argument(
         "target",
         nargs="?",
         type=Path,
@@ -150,6 +157,20 @@ def main(
 ) -> int:
     parser = _parser(prog)
     arguments = parser.parse_args(argv)
+    debugging.configure_debug(arguments.debug, prog)
+    try:
+        status = _rename(parser, arguments)
+    except BaseException:
+        debugging.finish(1, "unhandled exception")
+        raise
+    debugging.finish(status)
+    return status
+
+
+def _rename(
+    parser: argparse.ArgumentParser,
+    arguments: argparse.Namespace,
+) -> int:
     provider_name = arguments.provider
     if arguments.lookup and provider_name is None:
         provider_name = "tmdb" if arguments.media_type == "movie" else "tvdb"
@@ -169,6 +190,14 @@ def main(
     except (OSError, PrepareError) as error:
         print(f"error: cannot resolve target: {error}", file=sys.stderr)
         return 1
+
+    debugging.set_anchor(target.root.parent)
+    debugging.LOGGER.debug(
+        "rename: root=%s type=%s sources=%d",
+        target.root,
+        arguments.media_type,
+        len(target.sources),
+    )
 
     labeler = (
         _movie_version_label if arguments.media_type == "movie" else None
@@ -190,10 +219,9 @@ def main(
             print(f"error: cannot configure lookup: {error}", file=sys.stderr)
             return 1
         title_lookup = _cached_lookup(service.resolve_name)
-    if organizer is not None:
-        organizer.analyze(target.sources, title_lookup=title_lookup)
-
     try:
+        if organizer is not None:
+            organizer.analyze(target.sources, title_lookup=title_lookup)
         plan = build_rename_plan(
             target.root,
             labeler=labeler,
@@ -216,6 +244,11 @@ def main(
             print(f"error: {error}", file=sys.stderr)
         return 1
 
+    debugging.LOGGER.debug(
+        "rename: planned files=%d directories=%d",
+        len(plan.operations),
+        len(plan.directory_operations),
+    )
     if not plan.operations and not plan.directory_operations:
         print("Nothing to rename.")
         return 0
@@ -260,6 +293,7 @@ def main(
         print(f"error: {error}", file=sys.stderr)
         return 1
 
+    debugging.LOGGER.debug("rename: completed %d file(s)", len(completed))
     print(f"Renamed {len(completed)} file(s).")
     return 0
 

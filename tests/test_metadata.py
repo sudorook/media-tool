@@ -6,13 +6,16 @@
 
 from __future__ import annotations
 
+import io
 import os
 import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
+from media_tool import debugging
 from media_tool.metadata import (
     MetadataError,
     MetadataExecutionError,
@@ -671,6 +674,54 @@ class ExecuteTests(unittest.TestCase):
 
             self.assertEqual(source.read_bytes(), b"original")
             self.assertEqual(list(Path(directory).glob("*.tmp*")), [])
+
+    def test_debug_preserves_failed_temporary_output(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Movie.mkv"
+            source.write_bytes(b"original")
+            plan = make_plan(source)
+
+            def fail(
+                command: list[str],
+                *,
+                display_path: Path,
+            ) -> subprocess.CompletedProcess[str]:
+                del display_path
+                temporary = Path(command[-1].removeprefix("file:"))
+                temporary.write_bytes(b"partial output")
+                raise MetadataExecutionError("ffmpeg failed")
+
+            with redirect_stderr(io.StringIO()):
+                debugging.configure_debug(True, "test-strip")
+                debugging.set_anchor(root)
+                try:
+                    with patch(
+                        "media_tool.metadata._run_command",
+                        side_effect=fail,
+                    ):
+                        with self.assertRaisesRegex(
+                            MetadataExecutionError,
+                            "ffmpeg failed",
+                        ):
+                            execute_strip_plan(plan)
+                finally:
+                    debugging.finish(1, "ffmpeg failed")
+
+            self.assertEqual(source.read_bytes(), b"original")
+            debug = tuple(root.glob("debug_*"))
+            self.assertEqual(len(debug), 1)
+            artifacts = [
+                path
+                for path in debug[0].rglob("*")
+                if path.is_file() and path.name != "debug.log"
+            ]
+            self.assertEqual(len(artifacts), 1)
+            self.assertEqual(artifacts[0].read_bytes(), b"partial output")
+            self.assertIn(
+                "status: 1",
+                (debug[0] / "debug.log").read_text(encoding="utf-8"),
+            )
 
     def test_temporary_output_stays_beside_source(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

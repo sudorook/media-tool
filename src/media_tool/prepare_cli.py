@@ -11,6 +11,8 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
+from . import debugging
+
 from .cli import (
     _cached_lookup,
     _lookup_service,
@@ -33,6 +35,7 @@ from .naming import (
     execute_rename_plan,
 )
 from .prepare import PrepareError, resolve_prepare_target
+from .prepare_transaction import PrepareTransaction, rollback_renames
 from .subtitles import (
     EmbedOptions,
     SubtitleError,
@@ -82,8 +85,15 @@ def _parser(prog: str = "prepare") -> argparse.ArgumentParser:
     parser.add_argument(
         "-k",
         "--keep",
+        "--backup",
+        dest="keep",
         action="store_true",
-        help="retain timestamped metadata-stripping backups",
+        help="retain a run-level backup after a successful prepare",
+    )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="enable debug logging and preserve failed outputs",
     )
     parser.add_argument(
         "-c",
@@ -119,6 +129,7 @@ def _parser(prog: str = "prepare") -> argparse.ArgumentParser:
 
 
 def _strip(video: Path, keep: bool) -> bool:
+    debugging.LOGGER.debug("prepare: stripping metadata from %s", video)
     try:
         plan = build_strip_plan(video, StripOptions(keep=keep))
     except (MetadataError, OSError, RuntimeError) as error:
@@ -139,10 +150,12 @@ def _strip(video: Path, keep: bool) -> bool:
     print(f"Wrote:  {result.output.name}")
     if result.backup_path is not None:
         print(f"Backup: {result.backup_path.name}")
+    debugging.LOGGER.debug("prepare: stripped metadata for %s", video)
     return True
 
 
 def _embed_subtitles(video: Path, options: EmbedOptions) -> bool:
+    debugging.LOGGER.debug("prepare: embedding subtitles into %s", video)
     try:
         plan = build_embed_plan(video, options)
     except (OSError, SubtitleError) as error:
@@ -190,7 +203,9 @@ def _embed_subtitles(video: Path, options: EmbedOptions) -> bool:
         return True
 
     print(f"Wrote:  {result.output.name}")
-    print(f"Backup: {result.backup_dir.name}")
+    if result.backup_dir.exists():
+        print(f"Backup: {result.backup_dir.name}")
+    debugging.LOGGER.debug("prepare: embedded subtitles into %s", video)
     return True
 
 
@@ -201,6 +216,20 @@ def main(
 ) -> int:
     parser = _parser(prog)
     arguments = parser.parse_args(argv)
+    debugging.configure_debug(arguments.debug, prog)
+    try:
+        status = _prepare(parser, arguments)
+    except BaseException:
+        debugging.finish(1, "unhandled exception")
+        raise
+    debugging.finish(status)
+    return status
+
+
+def _prepare(
+    parser: argparse.ArgumentParser,
+    arguments: argparse.Namespace,
+) -> int:
     provider_name = arguments.provider
     if arguments.lookup and provider_name is None:
         provider_name = "tmdb" if arguments.media_type == "movie" else "tvdb"
@@ -220,6 +249,16 @@ def main(
     except (OSError, PrepareError) as error:
         print(f"error: cannot resolve target: {error}", file=sys.stderr)
         return 1
+
+    debugging.set_anchor(target.root.parent)
+    debugging.LOGGER.debug(
+        "prepare: root=%s type=%s videos=%d sources=%d target=%s",
+        target.root,
+        arguments.media_type,
+        len(target.videos),
+        len(target.sources),
+        arguments.target,
+    )
 
     labeler = (
         _movie_version_label if arguments.media_type == "movie" else None
@@ -241,10 +280,9 @@ def main(
             print(f"error: cannot configure lookup: {error}", file=sys.stderr)
             return 1
         title_lookup = _cached_lookup(service.resolve_name)
-    if organizer is not None:
-        organizer.analyze(target.sources, title_lookup=title_lookup)
-
     try:
+        if organizer is not None:
+            organizer.analyze(target.sources, title_lookup=title_lookup)
         plan = build_rename_plan(
             target.root,
             labeler=labeler,
@@ -267,7 +305,14 @@ def main(
             print(f"error: {error}", file=sys.stderr)
         return 1
 
+    debugging.LOGGER.debug(
+        "prepare: planned file operations=%d directory operations=%d",
+        len(plan.operations),
+        len(plan.directory_operations),
+    )
     post_rename: dict[Path, Path] = {}
+    completed_renames: tuple = ()
+    completed_directories: tuple = ()
     if plan.operations or plan.directory_operations:
         print("Planned renames:")
         for operation in plan.directory_operations:
@@ -308,9 +353,29 @@ def main(
                     f"{operation.destination.name}",
                     file=sys.stderr,
                 )
+            completed_directories = tuple(
+                operation
+                for operation in plan.directory_operations
+                if operation.destination.exists()
+                and not operation.source.exists()
+            )
+            rename_errors = rollback_renames(
+                error.completed,
+                completed_directories,
+            )
+            if rename_errors:
+                for rename_error in rename_errors:
+                    print(
+                        f"error: rollback failed: {rename_error}",
+                        file=sys.stderr,
+                    )
+            else:
+                print("Rolled back completed renames.", file=sys.stderr)
             print(f"error: {error}", file=sys.stderr)
             return 1
 
+        completed_renames = completed
+        completed_directories = plan.directory_operations
         post_rename = {
             operation.source: operation.destination
             for operation in completed
@@ -323,22 +388,91 @@ def main(
         no_default=arguments.nodefault,
         default_language=arguments.language,
         strict_directory_matches=True,
+        keep_backup=False,
     )
+
+    def final_path(path: Path) -> Path:
+        mapped = post_rename.get(path, path)
+        if organizer is not None:
+            return organizer.final_path(path, plan, post_rename)
+        return mapped
+
     videos = sorted(
-        (
-            organizer.final_path(video, plan, post_rename)
-            if organizer is not None
-            else post_rename.get(video, video)
-            for video in target.videos
-        ),
+        (final_path(video) for video in target.videos),
         key=lambda path: (str(path.parent), path.name),
     )
-    for video in videos:
-        if not _strip(video, arguments.keep):
-            return 1
-        if not _embed_subtitles(video, subtitle_options):
-            return 1
+    transaction = PrepareTransaction(target.root, retain=arguments.keep)
+    try:
+        transaction.backup(
+            (source, final_path(source)) for source in target.sources
+        )
+    except (OSError, ValueError) as error:
+        content_errors = transaction.rollback()
+        if content_errors:
+            for content_error in content_errors:
+                print(
+                    f"error: rollback failed: {content_error}",
+                    file=sys.stderr,
+                )
+            if transaction.directory is not None:
+                print(
+                    "backup directory retained: "
+                    f"{transaction.directory.name}",
+                    file=sys.stderr,
+                )
+        else:
+            rename_errors = rollback_renames(
+                completed_renames,
+                completed_directories,
+            )
+            for rename_error in rename_errors:
+                print(
+                    f"error: rollback failed: {rename_error}",
+                    file=sys.stderr,
+                )
+        print(f"error: cannot back up prepare sources: {error}", file=sys.stderr)
+        return 1
 
+    def rollback(message: str) -> int:
+        debugging.LOGGER.error("prepare: rolling back: %s", message)
+        content_errors = transaction.rollback()
+        if content_errors:
+            for content_error in content_errors:
+                print(
+                    f"error: rollback failed: {content_error}",
+                    file=sys.stderr,
+                )
+            if transaction.directory is not None:
+                print(
+                    "backup directory retained: "
+                    f"{transaction.directory.name}",
+                    file=sys.stderr,
+                )
+            return 1
+        rename_errors = rollback_renames(
+            completed_renames,
+            completed_directories,
+        )
+        if rename_errors:
+            for rename_error in rename_errors:
+                print(
+                    f"error: rollback failed: {rename_error}",
+                    file=sys.stderr,
+                )
+            return 1
+        print("Rolled back completed prepare stages.", file=sys.stderr)
+        return 1
+
+    for video in videos:
+        debugging.LOGGER.debug("prepare: processing video %s", video)
+        if not _strip(video, False):
+            return rollback(f"metadata stage failed for {video}")
+        if not _embed_subtitles(video, subtitle_options):
+            return rollback(f"subtitle stage failed for {video}")
+
+    backup_dir = transaction.commit()
+    if backup_dir is not None:
+        print(f"Backup: {backup_dir.name}")
     print(f"Prepared {len(videos)} video(s).")
     return 0
 

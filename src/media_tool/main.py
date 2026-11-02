@@ -41,9 +41,15 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
+    global_debug = bool(arguments and arguments[0] == "--debug")
+    if global_debug:
+        arguments = arguments[1:]
     command = _parser().parse_args(arguments[:1]).command
+    command_arguments = arguments[1:]
+    if global_debug:
+        command_arguments = ["--debug", *command_arguments]
     handler = _COMMANDS[command]
-    return handler(arguments[1:], prog=f"media-tool {command}")
+    return handler(command_arguments, prog=f"media-tool {command}")
 
 
 if __name__ == "__main__":

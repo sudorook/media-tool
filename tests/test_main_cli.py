@@ -25,6 +25,16 @@ class DispatchTests(unittest.TestCase):
             prog="media-tool prepare",
         )
 
+    def test_global_debug_flag_reaches_subcommand(self) -> None:
+        handler = Mock(return_value=0)
+        with patch.dict("media_tool.main._COMMANDS", {"prepare": handler}):
+            status = main(["--debug", "prepare", "--type", "tv"])
+        self.assertEqual(status, 0)
+        handler.assert_called_once_with(
+            ["--debug", "--type", "tv"],
+            prog="media-tool prepare",
+        )
+
     def test_dispatches_rename(self) -> None:
         handler = Mock(return_value=7)
         with patch.dict("media_tool.main._COMMANDS", {"rename": handler}):

@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
+from . import debugging
 from .subtitles import (
     EmbedOptions,
     SubtitleError,
@@ -49,6 +50,16 @@ def _parser(prog: str = "add-subtitles") -> argparse.ArgumentParser:
         default="eng",
         help="default subtitle language (default: eng)",
     )
+    parser.add_argument(
+        "--backup",
+        action="store_true",
+        help="retain the original video and subtitles as a backup",
+    )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="enable debug logging and preserve failed outputs",
+    )
     parser.add_argument("video", type=Path, help="video file to remux")
     return parser
 
@@ -59,11 +70,29 @@ def main(
     prog: str = "add-subtitles",
 ) -> int:
     arguments = _parser(prog).parse_args(argv)
+    debugging.configure_debug(arguments.debug, prog)
+    debugging.set_anchor(arguments.video.parent)
+    debugging.LOGGER.debug(
+        "subtitles: input=%s backup=%s",
+        arguments.video,
+        arguments.backup,
+    )
+    try:
+        status = _embed(arguments)
+    except BaseException:
+        debugging.finish(1, "unhandled exception")
+        raise
+    debugging.finish(status)
+    return status
+
+
+def _embed(arguments: argparse.Namespace) -> int:
     options = EmbedOptions(
         container=arguments.container,
         force=arguments.force,
         no_default=arguments.nodefault,
         default_language=arguments.language,
+        keep_backup=arguments.backup,
     )
 
     try:
@@ -113,7 +142,8 @@ def main(
         return 0
 
     print(f"Wrote:  {result.output.name}")
-    print(f"Backup: {result.backup_dir.name}")
+    if result.backup_dir.exists():
+        print(f"Backup: {result.backup_dir.name}")
     return 0
 
 

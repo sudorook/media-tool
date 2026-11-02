@@ -9,6 +9,7 @@ from __future__ import annotations
 import html
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -19,6 +20,7 @@ from typing import Iterable, Sequence
 
 from charset_normalizer import from_bytes
 
+from . import debugging
 from .naming import (
     SUBTITLE_EXTENSIONS,
     LanguageTag,
@@ -242,6 +244,7 @@ class EmbedOptions:
     no_default: bool = False
     default_language: str = "eng"
     strict_directory_matches: bool = False
+    keep_backup: bool = True
 
 
 @dataclass(frozen=True)
@@ -1367,6 +1370,12 @@ def execute_embed_plan(plan: EmbedPlan) -> EmbedResult | None:
             prepared,
             output=temporary_output,
         )
+        debugging.LOGGER.debug(
+            "subtitles: video=%s output=%s command=%s",
+            plan.video,
+            plan.output,
+            shlex.join(command),
+        )
         try:
             try:
                 completed = subprocess.run(
@@ -1387,6 +1396,12 @@ def execute_embed_plan(plan: EmbedPlan) -> EmbedResult | None:
                     command=command,
                 ) from error
 
+            debugging.LOGGER.debug(
+                "subtitles: ffmpeg exit=%d stdout=%r stderr=%r",
+                completed.returncode,
+                completed.stdout,
+                completed.stderr,
+            )
             if completed.returncode != 0:
                 detail = completed.stderr.strip() or "unknown FFmpeg error"
                 raise SubtitleExecutionError(
@@ -1433,12 +1448,28 @@ def execute_embed_plan(plan: EmbedPlan) -> EmbedResult | None:
                 completed_originals,
                 plan.video.parent,
             )
+            if not plan.options.keep_backup:
+                shutil.rmtree(backup_dir, ignore_errors=True)
+            debugging.LOGGER.debug(
+                "subtitles: installed %s (backup=%s keep=%s)",
+                plan.output,
+                backup_dir,
+                plan.options.keep_backup,
+            )
             return EmbedResult(
                 output=plan.output,
                 backup_dir=backup_dir,
                 completed=completed_originals,
                 command=tuple(command),
             )
+        except BaseException:
+            if temporary_output.exists():
+                debugging.preserve_artifact(
+                    temporary_output,
+                    label=f"{plan.output.name}.failed{temporary_output.suffix}",
+                    anchor=plan.output.parent,
+                )
+            raise
         finally:
             if temporary_output.exists():
                 temporary_output.unlink()
