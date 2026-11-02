@@ -919,6 +919,8 @@ def cleanup_title(value: str, *, is_tv: bool = False) -> str:
     previous_index = first_index
     for index, text in rendered[1:]:
         gap = kept[index].gap_before if index == previous_index + 1 else " "
+        if index == episode_index:
+            gap = " "
         result = f"{result}{_render_gap(gap)}{text}"
         previous_index = index
 

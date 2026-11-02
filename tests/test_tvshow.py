@@ -173,6 +173,43 @@ class DestinationTests(unittest.TestCase):
                 canonical / "Season 1" / f"{show_name} S01E01.mkv",
             )
 
+    def test_episode_separator_is_normalized_before_lookup(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            show_name = "Example Family (2000)"
+            root = parent / show_name
+            season = root / "Season 1"
+            season.mkdir(parents=True)
+            source = season / f"{show_name} - S01E01 - Pilot.mkv"
+            source.write_bytes(b"video")
+            organizer = TvshowOrganizer(root)
+            queries: list[str] = []
+
+            def lookup(title: str) -> TitleMetadata:
+                queries.append(title)
+                return TitleMetadata(title, "tvdb", "999")
+
+            organizer.analyze((source,), title_lookup=lookup)
+            plan = build_rename_plan(
+                root,
+                is_tv=True,
+                sources=(source,),
+                destination_builder=organizer.destination,
+                title_lookup=lookup,
+                title_fallback=organizer.default_title,
+            )
+
+            self.assertFalse(plan.errors, plan.errors)
+            self.assertEqual(
+                set(queries),
+                {f"{show_name} S01E01 - Pilot"},
+            )
+            canonical = parent / f"{show_name} [tvdbid=999]"
+            self.assertEqual(
+                plan.operations[0].destination,
+                canonical / "Season 1" / f"{show_name} S01E01 - Pilot.mkv",
+            )
+
     def test_moves_subtitles_and_audio_with_the_episode(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -453,6 +453,11 @@ class FilenameNormalizationTests(unittest.TestCase):
             is_tv=True,
         )
         self.assert_normalizes(
+            "Example Family (2000) - S01E01 - Pilot.mkv",
+            "Example Family (2000) S01E01 - Pilot.mkv",
+            is_tv=True,
+        )
+        self.assert_normalizes(
             "Example-Man.2020.mkv",
             "Example-Man (2020).mkv",
         )
