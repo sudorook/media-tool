@@ -135,6 +135,18 @@ class QueryTests(unittest.TestCase):
             ),
         )
 
+    def test_parses_four_digit_year_season(self) -> None:
+        self.assertEqual(
+            parse_cleaned_title("Example Documentary S2026E09 Example Episode", "tv"),
+            LookupQuery(
+                media_type="tv",
+                title="Example Documentary",
+                season=2026,
+                episode=9,
+                episode_title="Example Episode",
+            ),
+        )
+
     def test_parses_offline_tv_episode_titles(self) -> None:
         cases = {
             "Example Series S04E01 Home": (1, "Home"),

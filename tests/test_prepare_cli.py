@@ -304,6 +304,32 @@ class TvshowPrepareTests(PrepareHarness):
             self.assertTrue((season / "Show S01E02.en.srt").exists())
             self.confirm.assert_called_once()
 
+    def test_year_season_directory_inherits_show_title(self) -> None:
+        service = FakeLookupService()
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            season_root = parent / "Example Documentary" / "S2026"
+            season_root.mkdir(parents=True)
+            (season_root / "S2026E09 Example Episode.mkv").write_bytes(b"video")
+
+            status, _, stderr = self.run_cli(
+                parent,
+                ["--type", "tvshow", "--lookup", str(season_root)],
+                cwd=parent,
+                service=service,
+            )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(service.calls, ["Example Documentary S2026E09 Example Episode"])
+            expected = (
+                parent
+                / "Example Documentary"
+                / "Season 2026"
+                / "Example Documentary S2026E09 Example Episode.mkv"
+            )
+            self.assertTrue(expected.exists())
+            self.assertFalse((season_root / "Example Documentary").exists())
+
     def test_declining_does_not_create_folders(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

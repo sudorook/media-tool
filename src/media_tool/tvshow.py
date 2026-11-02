@@ -23,6 +23,7 @@ from .organization import (
     iter_organizable_videos,
     organization_folder,
     organization_title,
+    strip_provider_tags,
     title_matches_directory,
 )
 
@@ -30,6 +31,15 @@ from .organization import (
 @dataclass
 class TvshowOrganizer(FolderOrganizer):
     """Build and execute sorted TV-show destinations for one target root."""
+
+    def default_title(self, source: Path) -> str | None:
+        """Inherit a show title from a season directory's parent."""
+
+        if not is_season_directory(source.parent.name):
+            return None
+        title = strip_provider_tags(source.parent.parent.name)
+        title = " ".join(title.split()).strip(" .")
+        return title or None
 
     def analyze(
         self,
@@ -41,10 +51,12 @@ class TvshowOrganizer(FolderOrganizer):
         identities: set[tuple[str, int | None]] = set()
         root_identities: set[tuple[str, int | None]] = set()
         for source in iter_organizable_videos(sources):
+            default_title = self.default_title(source)
             try:
                 offline = normalize_filename_details(
                     source.name,
                     is_tv=True,
+                    default_title=default_title,
                 )
                 if offline is None:
                     continue
@@ -64,6 +76,7 @@ class TvshowOrganizer(FolderOrganizer):
                     normalized = normalize_filename_details(
                         source.name,
                         is_tv=True,
+                        default_title=default_title,
                         title_lookup=title_lookup,
                         lookup_reporter=lookup_reporter,
                     )

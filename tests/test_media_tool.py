@@ -22,7 +22,11 @@ from media_tool import (
     normalize_filename,
     resolve_language,
 )
-from media_tool.naming import PlannedDestination, TitleMetadata
+from media_tool.naming import (
+    PlannedDestination,
+    TitleMetadata,
+    normalize_filename_details,
+)
 
 
 class LanguageResolutionTests(unittest.TestCase):
@@ -172,6 +176,23 @@ class FilenameNormalizationTests(unittest.TestCase):
             "Show S01E01 English.mkv",
             is_tv=True,
         )
+
+    def test_episode_first_tv_titles_use_fallback_title(self) -> None:
+        normalized = normalize_filename_details(
+            "S2026E09 Example Episode.mkv",
+            is_tv=True,
+            default_title="Example Documentary",
+        )
+        assert normalized is not None
+        self.assertEqual(normalized.name, "Example Documentary S2026E09 Example Episode.mkv")
+
+        titled = normalize_filename_details(
+            "Example Documentary.S2026E09.Example Episode.mkv",
+            is_tv=True,
+            default_title="Wrong Show",
+        )
+        assert titled is not None
+        self.assertEqual(titled.name, "Example Documentary S2026E09 Example Episode.mkv")
 
     def test_movie_version_labels(self) -> None:
         label = "1080p 5.1ch"

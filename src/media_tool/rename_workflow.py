@@ -169,6 +169,11 @@ def build_organization_plan(
             is_tv=arguments.media_type in {"tv", "tvshow"},
             title_lookup=title_lookup,
             lookup_reporter=lookup_reporter_callback,
+            title_fallback=(
+                organizer.default_title
+                if isinstance(organizer, TvshowOrganizer)
+                else None
+            ),
             sources=target.sources,
             destination_builder=(
                 organizer.destination if organizer is not None else None

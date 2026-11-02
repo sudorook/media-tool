@@ -698,6 +698,37 @@ class TvshowTargetTests(CliHarness):
         self.assertEqual(self.create.call_args.args, ("tv", "tvdb"))
 
 
+    def test_year_season_directory_inherits_show_title(self) -> None:
+        service = FakeLookupService(
+            {"Example Documentary S2026E09 Example Episode": "Example Documentary S2026E09 Example Episode"}
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            season_root = parent / "Example Documentary" / "S2026"
+            season_root.mkdir(parents=True)
+            source = season_root / "S2026E09 Example Episode.mkv"
+            source.write_bytes(b"video")
+
+            status, _, stderr = self.run_cli(
+                parent,
+                ["--type", "tvshow", "--lookup", str(season_root)],
+                service=service,
+                cwd=parent,
+            )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(service.calls, ["Example Documentary S2026E09 Example Episode"])
+            self.assertTrue(
+                (
+                    parent
+                    / "Example Documentary"
+                    / "Season 2026"
+                    / "Example Documentary S2026E09 Example Episode.mkv"
+                ).exists()
+            )
+            self.assertFalse((season_root / "Example Documentary").exists())
+
+
 class MovieFolderTests(CliHarness):
     def test_offline_movie_gets_a_folder(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

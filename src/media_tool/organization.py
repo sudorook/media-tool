@@ -34,7 +34,7 @@ _PROVIDER_TAG_RE = re.compile(
 )
 _YEAR_RE = re.compile(r"^(?P<title>.+?)(?: \((?P<year>\d{4})\))?$")
 _SEASON_DIRECTORY_RE = re.compile(
-    r"season[ ._-]*\d+",
+    r"(?:season[ ._-]*\d+|s[ ._-]*\d{1,4})",
     re.IGNORECASE,
 )
 

@@ -67,6 +67,7 @@ _SEPARATORS = " ._-"
 _PROVIDER_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _PROVIDER_SEPARATOR_RE = re.compile(r"[/\\]")
 _TOKEN_RE = re.compile(r"\[[^\]]*\]|\([^()]*\)|[^\s._\-\[\]()]+")
+_EPISODE_PREFIX_RE = re.compile(r"^S\d+E\d+(?=\s|$)", re.IGNORECASE)
 _VERSION_SUFFIX_RE = re.compile(
     r"\s+-\s+\d+[pi](?:\s+\d+(?:\.\d+)*ch)?\s*$",
     re.IGNORECASE,
@@ -915,6 +916,7 @@ def normalize_filename_details(
     *,
     version_label: str | None = None,
     is_tv: bool = False,
+    default_title: str | None = None,
     title_lookup: Callable[[str], str | TitleMetadata] | None = None,
     lookup_reporter: Callable[[str, str], None] | None = None,
 ) -> NormalizedFilename | None:
@@ -958,6 +960,10 @@ def normalize_filename_details(
             raise InvalidFilenameError(
                 f"{filename!r} has no usable title after cleanup"
             )
+        if is_tv and default_title is not None:
+            fallback_title = cleanup_title(default_title, is_tv=True)
+            if fallback_title and _EPISODE_PREFIX_RE.match(title):
+                title = f"{fallback_title} {title}"
         if title_lookup is not None:
             if lookup_reporter is not None:
                 lookup_reporter(filename, title)
@@ -1067,6 +1073,7 @@ def build_rename_plan(
     is_tv: bool = False,
     title_lookup: Callable[[str], str | TitleMetadata] | None = None,
     lookup_reporter: Callable[[str, str], None] | None = None,
+    title_fallback: Callable[[Path], str | None] | None = None,
     sources: Iterable[Path] | None = None,
     destination_builder: (
         Callable[[Path, str, TitleMetadata | None], Path | PlannedDestination]
@@ -1104,6 +1111,9 @@ def build_rename_plan(
                 source.name,
                 version_label=version_label,
                 is_tv=is_tv,
+                default_title=(
+                    title_fallback(source) if title_fallback is not None else None
+                ),
                 title_lookup=title_lookup,
                 lookup_reporter=lookup_reporter,
             )
@@ -1143,6 +1153,11 @@ def build_rename_plan(
                     source.name,
                     version_label=version_label,
                     is_tv=is_tv,
+                    default_title=(
+                        title_fallback(source)
+                        if title_fallback is not None
+                        else None
+                    ),
                     title_lookup=title_lookup,
                     lookup_reporter=lookup_reporter,
                 )

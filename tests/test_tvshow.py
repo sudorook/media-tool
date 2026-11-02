@@ -15,6 +15,7 @@ from media_tool.naming import (
     TitleMetadata,
     build_rename_plan,
 )
+from media_tool.organization import is_season_directory
 from media_tool.tvshow import TvshowOrganizer
 
 
@@ -221,6 +222,35 @@ class DestinationTests(unittest.TestCase):
             self.assertEqual(
                 destination,
                 root / "Show (2020)" / "Season 2" / "Show (2020) S02E01.mkv",
+            )
+
+    def test_reuses_show_parent_from_year_season_root(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            season_root = parent / "Example Documentary" / "S2026"
+            season_root.mkdir(parents=True)
+            source = season_root / "S2026E09 Example Episode.mkv"
+            source.write_bytes(b"video")
+            organizer = TvshowOrganizer(season_root)
+
+            self.assertTrue(is_season_directory("S2026"))
+            organizer.analyze((source,))
+            plan = build_rename_plan(
+                season_root,
+                is_tv=True,
+                sources=(source,),
+                destination_builder=organizer.destination,
+                title_fallback=organizer.default_title,
+            )
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(organizer.root_source, parent / "Example Documentary")
+            self.assertEqual(
+                plan.operations[0].destination,
+                parent
+                / "Example Documentary"
+                / "Season 2026"
+                / "Example Documentary S2026E09 Example Episode.mkv",
             )
 
     def test_rejects_titles_without_episode_identity(self) -> None:
