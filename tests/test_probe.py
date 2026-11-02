@@ -130,6 +130,29 @@ class ProbeMediaTests(unittest.TestCase):
         self.assertEqual(info.streams[0].title, "")
         self.assertIsNone(info.format_name)
 
+    def test_parses_attachment_mimetype(self) -> None:
+        info = self.run_probe(
+            {
+                "streams": [
+                    {
+                        "index": 6,
+                        "codec_type": "attachment",
+                        "codec_name": "ttf",
+                        "tags": {
+                            "filename": "font.ttf",
+                            "mimetype": "application/x-truetype-font",
+                        },
+                    }
+                ]
+            }
+        )
+
+        self.assertEqual(
+            info.streams[0].mimetype,
+            "application/x-truetype-font",
+        )
+        self.assertEqual(info.streams[0].filename, "font.ttf")
+
     def test_passes_optional_probe_limits(self) -> None:
         completed = subprocess.CompletedProcess(
             args=[],

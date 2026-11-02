@@ -114,7 +114,7 @@ class MovieOrganizer(FolderOrganizer):
         filename: str,
         metadata: TitleMetadata | None = None,
     ) -> PlannedDestination:
-        title = _organization_title(filename)
+        title = strip_version_label(_organization_title(filename))
         try:
             query = parse_cleaned_title(title, "movie")
         except LookupError as error:

@@ -637,6 +637,68 @@ class SubtitleFlowTests(PrepareHarness):
                     [f"Show S01E{episode}.en.srt"],
                 )
 
+    def test_versioned_movie_companions_share_folder_and_embed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            release = (
+                root
+                / "Example.Ghost.Story.1987.(Example.Site).1080p.BRRip.x264-RELGROUP"
+            )
+            subs = release / "Subs"
+            subs.mkdir(parents=True)
+            (
+                release
+                / "Example.Ghost.Story.1987.(Example.Site).1080p.BRRip.x264-RELGROUP.mkv"
+            ).write_bytes(b"video")
+            for code in ("ENG", "FRE", "GRE", "ITA", "POR", "SPA"):
+                (subs / f"{code}.srt").write_bytes(b"subtitle")
+            service = FakeLookupService(
+                {
+                    "Example Ghost Story (1987)": (
+                        "Example Ghost Story (1987)"
+                    )
+                },
+                provider="tmdb",
+                identifier="90013",
+            )
+            plans: list[EmbedPlan] = []
+
+            def execute(plan: EmbedPlan) -> SimpleNamespace:
+                plans.append(plan)
+                return SimpleNamespace(
+                    output=plan.output,
+                    backup_dir=plan.video.parent / "backup",
+                )
+
+            with patch(
+                "media_tool.subtitles.probe_media",
+                side_effect=self._probe,
+            ), patch(
+                "media_tool.prepare_cli.execute_embed_plan",
+                side_effect=execute,
+            ):
+                status, _, stderr = self.run_cli(
+                    root,
+                    ["--type", "movie", "--lookup"],
+                    service=service,
+                    actual_embed=True,
+                )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(len(plans), 1)
+            plan = plans[0]
+            expected_parent = (
+                root / "Example Ghost Story (1987) [tmdbid=90013]"
+            )
+            self.assertEqual(plan.video.parent, expected_parent)
+            self.assertEqual(len(plan.sources), 6)
+            self.assertTrue(
+                all(
+                    source.path.parent == expected_parent
+                    for source in plan.sources
+                )
+            )
+
     def test_post_rename_matching_for_movie_pack_members(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

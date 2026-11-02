@@ -25,6 +25,16 @@ _COVER_CODECS = frozenset({"jpeg", "jpg", "mjpeg", "png"})
 _MP4_FORMATS = frozenset(
     {"3g2", "3gp", "m4a", "m4v", "mj2", "mov", "mp4"}
 )
+_ATTACHMENT_MIMETYPES = {
+    "eot": "application/vnd.ms-fontobject",
+    "jpeg": "image/jpeg",
+    "jpg": "image/jpeg",
+    "otf": "application/vnd.ms-opentype",
+    "png": "image/png",
+    "ttf": "application/x-truetype-font",
+    "woff": "font/woff",
+    "woff2": "font/woff2",
+}
 _STATIC_TITLE_RULES: tuple[tuple[str, str], ...] = (
     (r"GalaxyRG.*GalaxyRG", ""),
     (r"\[Exiled-Destiny\] ?", ""),
@@ -230,6 +240,23 @@ def _track_specifiers(
     return tracks
 
 
+def _attachment_mimetype(stream: StreamInfo) -> str:
+    if stream.mimetype:
+        return stream.mimetype
+    return _ATTACHMENT_MIMETYPES.get(
+        (stream.codec_name or "").casefold(),
+        "application/octet-stream",
+    )
+
+
+def _attachment_filename(stream: StreamInfo) -> str:
+    if stream.filename:
+        return stream.filename
+    codec = (stream.codec_name or "").casefold()
+    suffix = codec if re.fullmatch(r"[a-z0-9]+", codec) else "bin"
+    return f"attachment-{stream.index}.{suffix}"
+
+
 def _ffmpeg_path(path: Path) -> str:
     return f"file:{path}"
 
@@ -282,6 +309,21 @@ def build_strip_ffmpeg_command(
                 f"handler_name={title}",
             ]
         )
+
+    if plan.output_format == "matroska":
+        attachment_index = 0
+        for stream in plan.streams:
+            if stream.codec_type.casefold() != "attachment":
+                continue
+            command.extend(
+                [
+                    f"-metadata:s:t:{attachment_index}",
+                    f"filename={_attachment_filename(stream)}",
+                    f"-metadata:s:t:{attachment_index}",
+                    f"mimetype={_attachment_mimetype(stream)}",
+                ]
+            )
+            attachment_index += 1
 
     command.extend(
         [

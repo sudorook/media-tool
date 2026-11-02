@@ -15,7 +15,7 @@ from typing import Any
 _PROBE_ENTRIES = (
     "stream=index,codec_type,codec_name,width,height,field_order,"
     "channels,channel_layout:stream_disposition=default,attached_pic:"
-    "stream_tags=language,title:format=format_name"
+    "stream_tags=language,title,mimetype,filename:format=format_name"
 )
 _INTERLACED_FIELD_ORDERS = frozenset(
     {"bb", "bt", "bottom_first", "tb", "top_first", "tt"}
@@ -78,6 +78,8 @@ class StreamInfo:
     channel_layout: str | None = None
     language: str | None = None
     title: str | None = None
+    mimetype: str | None = None
+    filename: str | None = None
     disposition: StreamDisposition = StreamDisposition()
 
 
@@ -125,9 +127,9 @@ def _disposition_flag(
 def _stream_tags(
     value: object,
     position: int,
-) -> tuple[str | None, str | None]:
+) -> tuple[str | None, str | None, str | None, str | None]:
     if value is None:
-        return None, None
+        return None, None, None, None
     if not isinstance(value, dict):
         raise MediaProbeError(
             f"FFprobe stream {position} has invalid tags"
@@ -139,6 +141,8 @@ def _stream_tags(
     return (
         _optional_str(tags.get("language"), "language"),
         _optional_str(tags.get("title"), "title"),
+        _optional_str(tags.get("mimetype"), "mimetype"),
+        _optional_str(tags.get("filename"), "filename"),
     )
 
 
@@ -161,7 +165,10 @@ def _parse_stream(raw: Any, position: int) -> StreamInfo:
             f"FFprobe stream {position} has invalid disposition"
         )
 
-    language, title = _stream_tags(raw.get("tags"), position)
+    language, title, mimetype, filename = _stream_tags(
+        raw.get("tags"),
+        position,
+    )
 
     return StreamInfo(
         index=index,
@@ -176,6 +183,8 @@ def _parse_stream(raw: Any, position: int) -> StreamInfo:
         ),
         language=language,
         title=title,
+        mimetype=mimetype,
+        filename=filename,
         disposition=StreamDisposition(
             default=_disposition_flag(
                 disposition_raw.get("default"),

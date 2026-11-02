@@ -64,6 +64,33 @@ class MovieDestinationTests(unittest.TestCase):
             self.assertEqual(destination.path.parent, root)
             self.assertEqual(destination.directory_operations, ())
 
+    def test_versioned_companions_share_provider_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            organizer = MovieOrganizer(root)
+            metadata = TitleMetadata(
+                "Example Ghost Story (1987)",
+                "tmdb",
+                "90013",
+            )
+
+            video = organizer.destination(
+                root / "Example.Ghost.Story.1987.mkv",
+                "Example Ghost Story (1987) - 1080p 2.0ch.mkv",
+                metadata,
+            ).path
+            subtitle = organizer.destination(
+                root / "Subs" / "ENG.srt",
+                "Example Ghost Story (1987) - 1080p 2.0ch.en.srt",
+                metadata,
+            ).path
+
+            self.assertEqual(video.parent, subtitle.parent)
+            self.assertEqual(
+                video.parent,
+                root / "Example Ghost Story (1987) [tmdbid=90013]",
+            )
+
     def test_companions_share_movie_folder(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

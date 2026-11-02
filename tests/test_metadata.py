@@ -45,6 +45,8 @@ def make_stream(
     codec_name: str | None = None,
     language: str | None = None,
     title: str | None = None,
+    mimetype: str | None = None,
+    filename: str | None = None,
     default: bool = False,
     attached_pic: bool = False,
 ) -> StreamInfo:
@@ -54,6 +56,8 @@ def make_stream(
         codec_name=codec_name,
         language=language,
         title=title,
+        mimetype=mimetype,
+        filename=filename,
         disposition=StreamDisposition(
             default=default,
             attached_pic=attached_pic,
@@ -277,6 +281,62 @@ class CommandTests(unittest.TestCase):
             ],
         )
         self.assertNotIn("shell", command)
+
+    def test_preserves_and_infers_attachment_mimetypes(self) -> None:
+        source = Path("/media/Movie.2020.mkv")
+        streams = (
+            make_stream(0, "video", codec_name="h264"),
+            make_stream(
+                1,
+                "attachment",
+                codec_name="ttf",
+                filename="font.ttf",
+            ),
+            make_stream(
+                2,
+                "attachment",
+                codec_name="otf",
+                mimetype="application/x-custom-font",
+                filename="custom.otf",
+            ),
+            make_stream(3, "attachment", codec_name="bin"),
+        )
+        plan = make_plan(source, streams=streams)
+
+        command = build_strip_ffmpeg_command(plan)
+
+        self.assertEqual(
+            command[-16:-4],
+            [
+                "-metadata:s:t:0",
+                "filename=font.ttf",
+                "-metadata:s:t:0",
+                "mimetype=application/x-truetype-font",
+                "-metadata:s:t:1",
+                "filename=custom.otf",
+                "-metadata:s:t:1",
+                "mimetype=application/x-custom-font",
+                "-metadata:s:t:2",
+                "filename=attachment-3.bin",
+                "-metadata:s:t:2",
+                "mimetype=application/octet-stream",
+            ],
+        )
+        self.assertIn("0", command[command.index("-map") + 1])
+
+    def test_non_matroska_output_omits_attachment_mimetypes(self) -> None:
+        source = Path("/media/Movie.2020.mp4")
+        streams = (
+            make_stream(0, "video", codec_name="h264"),
+            make_stream(1, "attachment", codec_name="ttf"),
+        )
+        plan = make_plan(source, output_format="mp4", streams=streams)
+
+        command = build_strip_ffmpeg_command(plan)
+
+        self.assertFalse(
+            any(value.startswith("-metadata:s:t:") for value in command)
+        )
 
     def test_uses_source_as_default_destination(self) -> None:
         source = Path("/media/Movie.2020.mp4")
