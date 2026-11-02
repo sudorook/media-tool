@@ -62,6 +62,8 @@ SUBTITLE_EXTENSIONS = frozenset(
 )
 
 _SEPARATORS = " ._-"
+_PROVIDER_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_PROVIDER_SEPARATOR_RE = re.compile(r"[/\\]")
 _TOKEN_RE = re.compile(r"\[[^\]]*\]|\([^()]*\)|[^\s._\-\[\]()]+")
 _VERSION_SUFFIX_RE = re.compile(
     r"\s+-\s+\d+[pi](?:\s+\d+(?:\.\d+)*ch)?\s*$",
@@ -858,11 +860,24 @@ def _find_language_suffix_relaxed(
     return _find_language_suffix(cleaned)
 
 
+def _sanitize_lookup_title(value: str) -> str:
+    if not isinstance(value, str):
+        raise InvalidFilenameError("provider title is not text")
+    title = " ".join(value.split())
+    title = _PROVIDER_CONTROL_RE.sub("", title)
+    title = _PROVIDER_SEPARATOR_RE.sub("-", title)
+    title = title.strip(" .")
+    if not title or title in {".", ".."}:
+        raise InvalidFilenameError("provider title has no usable characters")
+    return title
+
+
 def normalize_filename(
     filename: str,
     *,
     version_label: str | None = None,
     is_tv: bool = False,
+    title_lookup: Callable[[str], str] | None = None,
 ) -> str | None:
     """Return a normalized filename or ``None`` for unsupported media."""
 
@@ -899,6 +914,8 @@ def normalize_filename(
             raise InvalidFilenameError(
                 f"{filename!r} has no usable title after cleanup"
             )
+        if title_lookup is not None:
+            title = _sanitize_lookup_title(title_lookup(title))
     else:
         title = ""
 
@@ -923,6 +940,7 @@ def build_rename_plan(
     *,
     labeler: Callable[[Path], str] | None = None,
     is_tv: bool = False,
+    title_lookup: Callable[[str], str] | None = None,
 ) -> RenamePlan:
     """Validate all current-directory renames before anything is moved."""
 
@@ -950,6 +968,7 @@ def build_rename_plan(
                 source.name,
                 version_label=version_label,
                 is_tv=is_tv,
+                title_lookup=title_lookup,
             )
         except (InvalidFilenameError, MediaProbeError) as error:
             errors.append(str(error))
