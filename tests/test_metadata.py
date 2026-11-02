@@ -674,6 +674,35 @@ class ExecuteTests(unittest.TestCase):
             self.assertEqual(source.read_bytes(), b"stripped")
             self.assertEqual(result.command[0], "/bin/magick")
 
+    def test_command_build_failure_cleans_temporary_output(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "Movie.mkv")
+            source.write_bytes(b"original")
+            plan = make_plan(source)
+            created: list[Path] = []
+
+            def make_output(path: Path) -> Path:
+                temporary = _temporary_output_path(path)
+                created.append(temporary)
+                return temporary
+
+            with (
+                patch(
+                    "media_tool.metadata._temporary_output_path",
+                    side_effect=make_output,
+                ),
+                patch(
+                    "media_tool.metadata.build_strip_ffmpeg_command",
+                    side_effect=ValueError("bad command"),
+                ),
+            ):
+                with self.assertRaisesRegex(ValueError, "bad command"):
+                    execute_strip_plan(plan)
+
+            self.assertEqual(len(created), 1)
+            self.assertFalse(created[0].exists())
+            self.assertEqual(source.read_bytes(), b"original")
+
     def test_command_failure_preserves_source_and_cleans_temporary(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory, "Movie.mkv")

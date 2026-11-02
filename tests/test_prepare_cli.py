@@ -95,14 +95,14 @@ class PrepareHarness(unittest.TestCase):
                     )
                 self.labeler = stack.enter_context(
                     patch(
-                        "media_tool.cli._movie_version_label",
+                        "media_tool.rename_workflow.movie_version_label",
                         side_effect=labeler
                         or (lambda path: "1080p 2.0ch"),
                     )
                 )
                 self.create = stack.enter_context(
                     patch(
-                        "media_tool.cli.create_lookup_service",
+                        "media_tool.rename_workflow.create_lookup_service",
                         return_value=service,
                         side_effect=create_error,
                     )

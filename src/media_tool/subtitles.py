@@ -13,10 +13,10 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable, Sequence
 
 from charset_normalizer import from_bytes
 
@@ -1268,6 +1268,19 @@ def _temporary_output_path(output: Path) -> Path:
     return path
 
 
+def _discard_temporary_output(path: Path) -> None:
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        debugging.LOGGER.debug(
+            "subtitles: cannot remove temporary output %s: %s",
+            path,
+            error,
+        )
+
+
 def _backup_paths(
     video: Path,
     sources: Sequence[SubtitleSource],
@@ -1368,20 +1381,28 @@ def execute_embed_plan(plan: EmbedPlan) -> EmbedResult | None:
     with tempfile.TemporaryDirectory(
         prefix="media-tool-subtitles-"
     ) as staging:
-        prepared = _prepare_sources(plan, Path(staging))
-        temporary_output = _temporary_output_path(plan.output)
-        command = build_ffmpeg_command(
-            plan,
-            prepared,
-            output=temporary_output,
-        )
-        debugging.LOGGER.debug(
-            "subtitles: video=%s output=%s command=%s",
-            plan.video,
-            plan.output,
-            shlex.join(command),
-        )
+        temporary_output: Path | None = None
+        command: list[str] = []
         try:
+            try:
+                prepared = _prepare_sources(plan, Path(staging))
+                temporary_output = _temporary_output_path(plan.output)
+                command = build_ffmpeg_command(
+                    plan,
+                    prepared,
+                    output=temporary_output,
+                )
+            except OSError as error:
+                raise SubtitleExecutionError(
+                    f"cannot prepare subtitle embedding: {error}",
+                    command=command,
+                ) from error
+            debugging.LOGGER.debug(
+                "subtitles: video=%s output=%s command=%s",
+                plan.video,
+                plan.output,
+                shlex.join(command),
+            )
             try:
                 completed = subprocess.run(
                     command,
@@ -1468,7 +1489,7 @@ def execute_embed_plan(plan: EmbedPlan) -> EmbedResult | None:
                 command=tuple(command),
             )
         except BaseException:
-            if temporary_output.exists():
+            if temporary_output is not None and temporary_output.exists():
                 debugging.preserve_artifact(
                     temporary_output,
                     label=f"{plan.output.name}.failed{temporary_output.suffix}",
@@ -1476,8 +1497,8 @@ def execute_embed_plan(plan: EmbedPlan) -> EmbedResult | None:
                 )
             raise
         finally:
-            if temporary_output.exists():
-                temporary_output.unlink()
+            if temporary_output is not None:
+                _discard_temporary_output(temporary_output)
 
 
 __all__ = [

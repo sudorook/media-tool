@@ -8,16 +8,16 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
 
 from . import debugging
 
-from .cli import (
-    _build_organization_plan,
-    _confirm_rename,
-    _print_rename_plan,
-    _validate_lookup_arguments,
+from .rename_workflow import (
+    build_organization_plan,
+    confirm_rename,
+    print_rename_plan,
+    validate_lookup_arguments,
 )
 from .metadata import (
     MetadataError,
@@ -28,6 +28,7 @@ from .metadata import (
 )
 from .naming import (
     RenameExecutionError,
+    RenameOperation,
     execute_rename_plan,
 )
 from .prepare import PrepareError, resolve_prepare_target
@@ -225,7 +226,7 @@ def _prepare(
     parser: argparse.ArgumentParser,
     arguments: argparse.Namespace,
 ) -> int:
-    provider_name = _validate_lookup_arguments(parser, arguments)
+    provider_name = validate_lookup_arguments(parser, arguments)
 
     try:
         target = resolve_prepare_target(arguments.target)
@@ -243,7 +244,7 @@ def _prepare(
         arguments.target,
     )
 
-    built = _build_organization_plan(arguments, target, provider_name)
+    built = build_organization_plan(arguments, target, provider_name)
     if built is None:
         return 1
     plan, organizer = built
@@ -254,12 +255,12 @@ def _prepare(
         len(plan.directory_operations),
     )
     post_rename: dict[Path, Path] = {}
-    completed_renames: tuple = ()
-    completed_directories: tuple = ()
+    completed_renames: tuple[RenameOperation, ...] = ()
+    completed_directories: tuple[RenameOperation, ...] = ()
     if plan.operations or plan.directory_operations:
-        _print_rename_plan(plan, organizer, target.root)
+        print_rename_plan(plan, organizer, target.root)
 
-        if not _confirm_rename():
+        if not confirm_rename():
             print("No files renamed.")
             return 0
 

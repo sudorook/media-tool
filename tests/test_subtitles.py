@@ -32,6 +32,7 @@ from media_tool import (
 from media_tool.subtitles import (
     PreparedSubtitleSource,
     _move_to_backup,
+    _temporary_output_path,
     _unique_backup_directory,
 )
 
@@ -927,6 +928,70 @@ class ExecutionTests(unittest.TestCase):
 
             self.assertIsNone(result)
             run.assert_not_called()
+
+    def test_source_preparation_failure_is_wrapped(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            subtitle = root / "Movie.en.srt"
+            video.write_bytes(b"old")
+            subtitle.write_text("subtitle", encoding="utf-8")
+            plan = make_plan(
+                root,
+                (make_source(subtitle),),
+                output=video,
+            )
+
+            with patch(
+                "media_tool.subtitles._prepare_sources",
+                side_effect=OSError("read failed"),
+            ):
+                with self.assertRaisesRegex(
+                    SubtitleExecutionError,
+                    "cannot prepare subtitle embedding: read failed",
+                ):
+                    execute_embed_plan(plan)
+
+            self.assertEqual(video.read_bytes(), b"old")
+            self.assertEqual(subtitle.read_text(encoding="utf-8"), "subtitle")
+            self.assertFalse(any(root.glob(".Movie.*")))
+
+    def test_command_build_failure_cleans_temporary_output(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            subtitle = root / "Movie.en.srt"
+            video.write_bytes(b"old")
+            subtitle.write_text("subtitle", encoding="utf-8")
+            plan = make_plan(
+                root,
+                (make_source(subtitle),),
+                output=video,
+            )
+            created: list[Path] = []
+
+            def make_output(path: Path) -> Path:
+                temporary = _temporary_output_path(path)
+                created.append(temporary)
+                return temporary
+
+            with (
+                patch(
+                    "media_tool.subtitles._temporary_output_path",
+                    side_effect=make_output,
+                ),
+                patch(
+                    "media_tool.subtitles.build_ffmpeg_command",
+                    side_effect=ValueError("bad command"),
+                ),
+            ):
+                with self.assertRaisesRegex(ValueError, "bad command"):
+                    execute_embed_plan(plan)
+
+            self.assertEqual(len(created), 1)
+            self.assertFalse(created[0].exists())
+            self.assertEqual(video.read_bytes(), b"old")
+            self.assertEqual(subtitle.read_text(encoding="utf-8"), "subtitle")
 
     def test_ffmpeg_failure_leaves_originals_untouched(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

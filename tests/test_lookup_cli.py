@@ -15,9 +15,13 @@ from pathlib import Path
 from typing import Callable
 from unittest.mock import patch
 
-from media_tool.cli import _select_provider_match, main
+from media_tool.cli import main
 from media_tool.lookup import LookupCancelled, LookupError, ProviderMatch
-from media_tool.naming import TitleMetadata
+from media_tool.naming import (
+    RenameExecutionError,
+    TitleMetadata,
+)
+from media_tool.rename_workflow import select_provider_match
 
 
 class FakeLookupService:
@@ -71,10 +75,10 @@ class CliHarness(unittest.TestCase):
         os.chdir(cwd or root)
         try:
             with patch(
-                "media_tool.cli._movie_version_label",
+                "media_tool.rename_workflow.movie_version_label",
                 side_effect=labeler or (lambda path: "1080p 2.0ch"),
             ) as label, patch(
-                "media_tool.cli.create_lookup_service",
+                "media_tool.rename_workflow.create_lookup_service",
                 return_value=service,
                 side_effect=create_error,
             ) as create, patch(
@@ -88,6 +92,36 @@ class CliHarness(unittest.TestCase):
         finally:
             os.chdir(previous)
         return status, stdout.getvalue(), stderr.getvalue()
+
+
+class RenameRollbackTests(CliHarness):
+    def test_failed_rename_rolls_back_completed_operation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Show s01e01.mkv"
+            source.write_bytes(b"episode")
+
+            def fail(plan):
+                operation = plan.operations[0]
+                operation.source.rename(operation.destination)
+                raise RenameExecutionError(
+                    "simulated failure",
+                    (operation,),
+                )
+
+            with patch(
+                "media_tool.cli.execute_rename_plan",
+                side_effect=fail,
+            ):
+                status, _, stderr = self.run_cli(
+                    root,
+                    ["--type", "tv"],
+                )
+
+            self.assertEqual(status, 1)
+            self.assertIn("Rolled back completed renames.", stderr)
+            self.assertEqual(source.read_bytes(), b"episode")
+            self.assertFalse((root / "Show S01E01.mkv").exists())
 
 
 class LookupArgumentTests(CliHarness):
@@ -105,7 +139,7 @@ class LookupArgumentTests(CliHarness):
             "tv",
             "tvdb",
             web_fallback=False,
-            selector=_select_provider_match,
+            selector=select_provider_match,
         )
 
     def test_defaults_to_tmdb_for_movie_lookup(self) -> None:
@@ -122,7 +156,7 @@ class LookupArgumentTests(CliHarness):
             "movie",
             "tmdb",
             web_fallback=False,
-            selector=_select_provider_match,
+            selector=select_provider_match,
         )
 
     def test_requires_lookup_for_provider_and_fallback(self) -> None:
@@ -194,7 +228,7 @@ class LookupArgumentTests(CliHarness):
             "tv",
             "tvdb",
             web_fallback=True,
-            selector=_select_provider_match,
+            selector=select_provider_match,
         )
 
 
@@ -958,7 +992,7 @@ class SelectorTests(unittest.TestCase):
             "builtins.input",
             side_effect=["bad", "2"],
         ), redirect_stdout(stdout), redirect_stderr(stderr):
-            selected = _select_provider_match(self.matches)
+            selected = select_provider_match(self.matches)
 
         self.assertEqual(selected, self.matches[1])
         self.assertIn("Multiple provider matches", stdout.getvalue())
@@ -972,7 +1006,7 @@ class SelectorTests(unittest.TestCase):
                     side_effect=answers,
                 ), redirect_stdout(io.StringIO()):
                     with self.assertRaisesRegex(LookupCancelled, "cancelled"):
-                        _select_provider_match(self.matches)
+                        select_provider_match(self.matches)
 
 
 if __name__ == "__main__":

@@ -6,9 +6,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable
 
 from .lookup import LookupCancelled, LookupError, parse_cleaned_title
 from .naming import (

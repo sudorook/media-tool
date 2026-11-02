@@ -12,10 +12,10 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Sequence
 
 from . import debugging
 from .ffmpeg import (
@@ -395,6 +395,19 @@ def _temporary_output_path(source: Path) -> Path:
     return path
 
 
+def _discard_temporary_output(path: Path) -> None:
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        debugging.LOGGER.debug(
+            "metadata: cannot remove temporary output %s: %s",
+            path,
+            error,
+        )
+
+
 def _image_executable() -> str:
     for name in ("magick", "convert"):
         executable = shutil.which(name)
@@ -485,22 +498,24 @@ def _install_output(
 def execute_strip_plan(plan: StripPlan) -> StripResult:
     """Strip metadata and atomically replace the original file."""
 
-    if plan.kind == "image":
-        executable = _image_executable()
-        temporary_output = _temporary_output_path(plan.source)
-        command = build_image_strip_command(
-            plan,
-            executable,
-            output=temporary_output,
-        )
-    else:
-        temporary_output = _temporary_output_path(plan.source)
-        command = build_strip_ffmpeg_command(
-            plan,
-            output=temporary_output,
-        )
-
+    temporary_output: Path | None = None
+    command: list[str] = []
     try:
+        if plan.kind == "image":
+            executable = _image_executable()
+            temporary_output = _temporary_output_path(plan.source)
+            command = build_image_strip_command(
+                plan,
+                executable,
+                output=temporary_output,
+            )
+        else:
+            temporary_output = _temporary_output_path(plan.source)
+            command = build_strip_ffmpeg_command(
+                plan,
+                output=temporary_output,
+            )
+
         _run_command(command, display_path=plan.source)
         if not temporary_output.is_file():
             raise MetadataExecutionError(
@@ -513,7 +528,7 @@ def execute_strip_plan(plan: StripPlan) -> StripResult:
             keep=plan.options.keep,
         )
     except BaseException:
-        if temporary_output.exists():
+        if temporary_output is not None and temporary_output.exists():
             debugging.preserve_artifact(
                 temporary_output,
                 label=f"{plan.source.name}.failed{temporary_output.suffix}",
@@ -521,8 +536,8 @@ def execute_strip_plan(plan: StripPlan) -> StripResult:
             )
         raise
     finally:
-        if temporary_output.exists():
-            temporary_output.unlink()
+        if temporary_output is not None:
+            _discard_temporary_output(temporary_output)
 
     return StripResult(
         output=plan.source,
