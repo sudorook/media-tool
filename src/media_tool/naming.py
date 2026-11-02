@@ -861,6 +861,16 @@ def _find_language_suffix_relaxed(
     return _find_language_suffix(cleaned)
 
 
+def _video_language_suffix_is_metadata(stem: str, title: str) -> bool:
+    if not stem.startswith(title):
+        return False
+    match = re.match(r"[ ._-]+([^ ._-]+)", stem[len(title) :])
+    if match is None:
+        return False
+    token = match.group(1)
+    return token.islower() or token.isupper()
+
+
 def _sanitize_lookup_title(value: str) -> str:
     if not isinstance(value, str):
         raise InvalidFilenameError("provider title is not text")
@@ -904,7 +914,11 @@ def normalize_filename(
         metadata = MediaMetadata(title=title, language=language)
     else:
         title, language, _ = _split_metadata_suffix(stem, parse_flags=False)
-        if language is not None and _has_identity_anchor(title):
+        if (
+            language is not None
+            and _has_identity_anchor(title)
+            and _video_language_suffix_is_metadata(stem, title)
+        ):
             metadata = MediaMetadata(title=title, language=None)
         else:
             metadata = MediaMetadata(title=stem, language=None)

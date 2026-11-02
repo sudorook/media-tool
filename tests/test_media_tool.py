@@ -151,7 +151,26 @@ class FilenameNormalizationTests(unittest.TestCase):
     def test_video_language_metadata_is_removed(self) -> None:
         self.assert_normalizes("Movie.2020.en.1080p.mkv", "Movie (2020).mkv")
         self.assert_normalizes("Movie.2020.en.mkv", "Movie (2020).mkv")
+        self.assert_normalizes("Movie.2020.EN.1080p.mkv", "Movie (2020).mkv")
+        self.assert_normalizes("Movie.2020.ENG.mkv", "Movie (2020).mkv")
         self.assert_normalizes("The.English.mkv", "The English.mkv")
+
+    def test_title_case_language_words_are_preserved(self) -> None:
+        self.assert_normalizes(
+            "Example Series S04E09 Example Rider Takes the Bus.mkv",
+            "Example Series S04E09 Example Rider Takes the Bus.mkv",
+            is_tv=True,
+        )
+        self.assert_normalizes(
+            "Example.Series.S04E09.Example.Rider.Takes.the.Bus.mkv",
+            "Example Series S04E09 Example Rider Takes the Bus.mkv",
+            is_tv=True,
+        )
+        self.assert_normalizes(
+            "Show.S01E01.English.mkv",
+            "Show S01E01 English.mkv",
+            is_tv=True,
+        )
 
     def test_movie_version_labels(self) -> None:
         label = "1080p 5.1ch"
