@@ -35,6 +35,7 @@ from media_tool.lookup import (
     parse_cleaned_title,
 )
 from media_tool.lookup import Provider
+from media_tool.naming import TitleMetadata
 
 
 class FakeHttp:
@@ -167,6 +168,23 @@ class QueryTests(unittest.TestCase):
                 season=4,
                 episode=1,
                 episode_title="Home",
+            ),
+        )
+
+    def test_parses_dated_episode_first_youtube_title(self) -> None:
+        self.assertEqual(
+            parse_cleaned_title(
+                "S13 E28： Example Topic & The Example Bill： "
+                "11⧸1⧸26： Example Talk Show "
+                "[ExAmPlE0001]",
+                "tv",
+            ),
+            LookupQuery(
+                media_type="tv",
+                title="Example Talk Show",
+                season=13,
+                episode=28,
+                episode_title="Example Topic & The Example Bill",
             ),
         )
 
@@ -428,6 +446,70 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(service.resolve_title("Movie (2020)"), "Movie (2020)")
         self.assertEqual(service.resolve_title("Movie (2020)"), "Movie (2020)")
         self.assertEqual(len(provider.queries), 1)
+
+    def test_retains_provider_identity_with_display_title(self) -> None:
+        provider = FakeProvider(
+            "tmdb",
+            matches=(ProviderMatch("tmdb", "90011", "Movie", 2020),),
+            result=LookupResult("tmdb", "90011", "movie", "Movie", 2020),
+        )
+        service = LookupService(
+            "movie",
+            provider=provider,
+            provider_name="tmdb",
+        )
+
+        self.assertEqual(
+            service.resolve_name("Movie (2020)"),
+            TitleMetadata("Movie (2020)", "tmdb", "90011"),
+        )
+
+    def test_dated_episode_first_title_reaches_provider(self) -> None:
+        provider = FakeProvider(
+            "tvdb",
+            matches=(
+                ProviderMatch(
+                    "tvdb",
+                    "123",
+                    "Example Talk Show",
+                    2014,
+                ),
+            ),
+            result=LookupResult(
+                "tvdb",
+                "123",
+                "tv",
+                "Example Talk Show",
+                2014,
+                13,
+                28,
+                "Example Topic & The Example Bill",
+            ),
+        )
+        service = LookupService(
+            "tv",
+            provider=provider,
+            provider_name="tvdb",
+        )
+
+        service.resolve_name(
+            "S13 E28： Example Topic & The Example Bill： "
+            "11⧸1⧸26： Example Talk Show "
+            "[ExAmPlE0001]"
+        )
+
+        self.assertEqual(
+            provider.queries,
+            [
+                LookupQuery(
+                    media_type="tv",
+                    title="Example Talk Show",
+                    season=13,
+                    episode=28,
+                    episode_title="Example Topic & The Example Bill",
+                )
+            ],
+        )
 
     def test_ambiguous_and_year_conflict_require_selector(self) -> None:
         matches = (

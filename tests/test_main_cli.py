@@ -15,6 +15,16 @@ from media_tool.main import main
 
 
 class DispatchTests(unittest.TestCase):
+    def test_dispatches_prepare(self) -> None:
+        handler = Mock(return_value=9)
+        with patch.dict("media_tool.main._COMMANDS", {"prepare": handler}):
+            status = main(["prepare", "--type", "tv"])
+        self.assertEqual(status, 9)
+        handler.assert_called_once_with(
+            ["--type", "tv"],
+            prog="media-tool prepare",
+        )
+
     def test_dispatches_rename(self) -> None:
         handler = Mock(return_value=7)
         with patch.dict("media_tool.main._COMMANDS", {"rename": handler}):
@@ -57,10 +67,10 @@ class ArgumentTests(unittest.TestCase):
                 main(["--help"])
         self.assertEqual(raised.exception.code, 0)
         output = stdout.getvalue()
+        self.assertIn("prepare", output)
         self.assertIn("rename", output)
         self.assertIn("strip", output)
         self.assertIn("subtitles", output)
-        self.assertNotIn("prepare", output)
 
     def test_missing_command_is_an_error(self) -> None:
         stderr = io.StringIO()

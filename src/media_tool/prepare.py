@@ -18,6 +18,21 @@ from .naming import (
 )
 
 _PREPARE_VIDEO_CONTAINERS = frozenset({".avi", ".m4v", ".mkv", ".mp4"})
+_EXTRA_DIRECTORIES = frozenset(
+    {
+        "behindthescenes",
+        "deletedscenes",
+        "extras",
+        "featurettes",
+        "interviews",
+        "samples",
+        "trailers",
+    }
+)
+
+
+def _directory_key(name: str) -> str:
+    return "".join(character for character in name.casefold() if character.isalnum())
 
 
 class PrepareError(ValueError):
@@ -54,6 +69,7 @@ def _visible_tree_files(directory: Path) -> tuple[Path, ...]:
             name
             for name in dirnames
             if not name.startswith(".")
+            and _directory_key(name) not in _EXTRA_DIRECTORIES
             and not (current_path / name).is_symlink()
         )
         for name in sorted(filenames):

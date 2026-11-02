@@ -20,10 +20,13 @@ python3Packages.buildPythonApplication {
       ./tests/test_media_tool.py
       ./tests/test_metadata.py
       ./tests/test_metadata_cli.py
+      ./tests/test_movie.py
       ./tests/test_prepare.py
+      ./tests/test_prepare_cli.py
       ./tests/test_probe.py
       ./tests/test_subtitles.py
       ./tests/test_subtitles_cli.py
+      ./tests/test_tvshow.py
       ./tests/test_vidname_cleanup.py
     ];
   };

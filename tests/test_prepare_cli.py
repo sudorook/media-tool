@@ -1,0 +1,757 @@
+# SPDX-FileCopyrightText: 2026 sudorook <daemon@nullcodon.com>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Tests for the combined prepare workflow."""
+
+from __future__ import annotations
+
+import io
+import os
+import tempfile
+import unittest
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Callable
+from unittest.mock import patch
+
+from media_tool.prepare_cli import _embed_subtitles, _strip, main
+from media_tool.metadata import MetadataExecutionError
+from media_tool.naming import TitleMetadata
+from media_tool.probe import MediaInfo, StreamInfo
+from media_tool.subtitles import EmbedPlan, SubtitleSource
+
+_DEFAULT = object()
+
+
+class FakeLookupService:
+    def __init__(
+        self,
+        replacements=None,
+        error=None,
+        provider=None,
+        identifier=None,
+    ) -> None:
+        self.replacements = replacements or {}
+        self.error = error
+        self.provider = provider
+        self.identifier = identifier
+        self.calls: list[str] = []
+
+    def resolve_title(self, title: str) -> str:
+        self.calls.append(title)
+        if self.error is not None:
+            raise self.error
+        return self.replacements.get(title, title)
+
+    def resolve_name(self, title: str) -> TitleMetadata:
+        return TitleMetadata(
+            self.resolve_title(title),
+            self.provider,
+            self.identifier,
+        )
+
+
+class PrepareHarness(unittest.TestCase):
+    def run_cli(
+        self,
+        root: Path,
+        arguments: list[str],
+        *,
+        cwd: Path | None = None,
+        service: FakeLookupService | None = None,
+        create_error: Exception | None = None,
+        answers: list[str] | None = None,
+        strip: Callable[[Path, bool], bool] | None = None,
+        embed: Callable[[Path, object], bool] | None = None,
+        actual_embed: bool = False,
+        labeler: Callable[[Path], str] | None = None,
+    ) -> tuple[int, str, str]:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        previous = Path.cwd()
+        os.chdir(cwd or root)
+        try:
+            with ExitStack() as stack:
+                self.strip = stack.enter_context(
+                    patch(
+                        "media_tool.prepare_cli._strip",
+                        side_effect=strip or (lambda video, keep: True),
+                    )
+                )
+                if actual_embed:
+                    self.embed = None
+                else:
+                    self.embed = stack.enter_context(
+                        patch(
+                            "media_tool.prepare_cli._embed_subtitles",
+                            side_effect=embed
+                            or (lambda video, options: True),
+                        )
+                    )
+                self.labeler = stack.enter_context(
+                    patch(
+                        "media_tool.prepare_cli._movie_version_label",
+                        side_effect=labeler
+                        or (lambda path: "1080p 2.0ch"),
+                    )
+                )
+                self.create = stack.enter_context(
+                    patch(
+                        "media_tool.cli.create_lookup_service",
+                        return_value=service,
+                        side_effect=create_error,
+                    )
+                )
+                self.confirm = stack.enter_context(
+                    patch(
+                        "builtins.input",
+                        side_effect=answers or ["y"],
+                    )
+                )
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    status = main(arguments)
+        finally:
+            os.chdir(previous)
+        return status, stdout.getvalue(), stderr.getvalue()
+
+
+class TargetFlowTests(PrepareHarness):
+    def test_defaults_to_current_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Show s01e01.mkv").write_bytes(b"")
+            (root / "Show s01e01 ENG.srt").write_bytes(b"")
+
+            status, stdout, stderr = self.run_cli(root, ["--type", "tv"])
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(
+                sorted(path.name for path in root.iterdir()),
+                ["Show S01E01.en.srt", "Show S01E01.mkv"],
+            )
+            self.confirm.assert_called_once()
+            self.assertIn("Prepared 1 video(s).", stdout)
+
+    def test_explicit_directory_processes_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            library = parent / "library"
+            library.mkdir()
+            (library / "Show s01e01.mkv").write_bytes(b"")
+
+            status, _, stderr = self.run_cli(
+                parent,
+                ["--type", "tv", str(library)],
+                cwd=parent,
+            )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(
+                [path.name for path in library.iterdir()],
+                ["Show S01E01.mkv"],
+            )
+
+    def test_single_video_leaves_unrelated_media_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "Show s01e01.mkv"
+            other = root / "Show s01e02.mkv"
+            target.write_bytes(b"target")
+            other.write_bytes(b"other")
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "tv", target.name],
+            )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(
+                sorted(path.name for path in root.iterdir()),
+                ["Show S01E01.mkv", "Show s01e02.mkv"],
+            )
+            self.assertEqual(self.strip.call_count, 1)
+            self.assertEqual(self.embed.call_count, 1)
+            self.assertEqual(
+                self.strip.call_args.args[0].name,
+                "Show S01E01.mkv",
+            )
+            self.assertEqual(other.read_bytes(), b"other")
+
+
+class ConfirmationTests(PrepareHarness):
+    def test_one_confirmation_and_all_renames_precede_remuxes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("Show s01e01.mkv", "Show s01e02.mkv"):
+                (root / name).write_bytes(b"")
+
+            observations: list[tuple[str, set[str]]] = []
+
+            def strip(video: Path, keep: bool) -> bool:
+                observations.append(
+                    ("strip", {path.name for path in root.iterdir()})
+                )
+                return True
+
+            def embed(video: Path, options: object) -> bool:
+                observations.append(
+                    ("embed", {path.name for path in root.iterdir()})
+                )
+                return True
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "tv"],
+                strip=strip,
+                embed=embed,
+            )
+
+            self.assertEqual(status, 0, stderr)
+            self.confirm.assert_called_once()
+            expected = {"Show S01E01.mkv", "Show S01E02.mkv"}
+            for stage, names in observations:
+                self.assertEqual(names, expected, stage)
+            self.assertEqual(
+                [call.args[0].name for call in self.strip.call_args_list],
+                ["Show S01E01.mkv", "Show S01E02.mkv"],
+            )
+
+    def test_normalized_files_need_no_prompt(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Show S01E01.mkv").write_bytes(b"")
+
+            status, _, stderr = self.run_cli(root, ["--type", "tv"])
+
+            self.assertEqual(status, 0, stderr)
+            self.confirm.assert_not_called()
+            self.strip.assert_called_once()
+            self.embed.assert_called_once()
+
+    def test_declining_cancels_all_stages(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Show s01e01.mkv"
+            source.write_bytes(b"unchanged")
+
+            status, stdout, stderr = self.run_cli(
+                root,
+                ["--type", "tv"],
+                answers=["n"],
+            )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(source.read_bytes(), b"unchanged")
+            self.assertIn("No files renamed.", stdout)
+            self.strip.assert_not_called()
+            self.embed.assert_not_called()
+
+    def test_validation_error_aborts_before_prompt(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Show s01e01.mkv"
+            existing = root / "Show S01E01.mkv"
+            source.write_bytes(b"source")
+            existing.write_bytes(b"existing")
+
+            status, stdout, stderr = self.run_cli(root, ["--type", "tv"])
+
+            self.assertEqual(status, 1)
+            self.assertEqual(stdout, "")
+            self.assertIn("overwrite existing", stderr)
+            self.confirm.assert_not_called()
+            self.strip.assert_not_called()
+            self.embed.assert_not_called()
+            self.assertEqual(source.read_bytes(), b"source")
+            self.assertEqual(existing.read_bytes(), b"existing")
+
+
+class TvshowPrepareTests(PrepareHarness):
+    def test_moves_then_strips_and_embeds(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Show.S01E02.mkv").write_bytes(b"video")
+            (root / "Show.S01E02.en.srt").write_bytes(b"subtitle")
+            observed: list[tuple[str, Path]] = []
+
+            def strip(video: Path, keep: bool) -> bool:
+                observed.append(("strip", video))
+                return True
+
+            def embed(video: Path, options: object) -> bool:
+                observed.append(("embed", video))
+                return True
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "tvshow"],
+                strip=strip,
+                embed=embed,
+            )
+
+            self.assertEqual(status, 0, stderr)
+            season = root / "Show" / "Season 1"
+            expected = season / "Show S01E02.mkv"
+            self.assertEqual(
+                observed,
+                [("strip", expected), ("embed", expected)],
+            )
+            self.assertTrue((season / "Show S01E02.en.srt").exists())
+            self.confirm.assert_called_once()
+
+    def test_declining_does_not_create_folders(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Show.S01E02.mkv"
+            source.write_bytes(b"video")
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "tvshow"],
+                answers=["n"],
+            )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertTrue(source.exists())
+            self.assertFalse((root / "Show").exists())
+            self.strip.assert_not_called()
+            self.embed.assert_not_called()
+
+
+class MoviePrepareTests(PrepareHarness):
+    def test_organizes_then_strips_and_embeds_with_id(self) -> None:
+        service = FakeLookupService(
+            {"Movie (2020)": "Official Movie (2020)"},
+            provider="tmdb",
+            identifier="90011",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "Movie.2020.1080p"
+            root.mkdir()
+            (root / "Movie.2020.mkv").write_bytes(b"video")
+            (root / "Movie.2020.en.srt").write_bytes(b"subtitle")
+            observed: list[Path] = []
+
+            def strip(video: Path, keep: bool) -> bool:
+                observed.append(video)
+                return True
+
+            status, _, stderr = self.run_cli(
+                parent,
+                [
+                    "--type",
+                    "movie",
+                    "--lookup",
+                    str(root),
+                    "--keep",
+                ],
+                service=service,
+                cwd=parent,
+                strip=strip,
+            )
+
+            self.assertEqual(status, 0, stderr)
+            canonical = parent / "Official Movie (2020) [tmdbid=90011]"
+            expected = canonical / "Official Movie (2020) - 1080p 2.0ch.mkv"
+            self.assertEqual(observed, [expected])
+            self.assertTrue(expected.exists())
+            self.assertTrue((canonical / "Official Movie (2020).en.srt").exists())
+
+    def test_prepare_maps_unchanged_file_through_root_rename(self) -> None:
+        service = FakeLookupService(
+            {"Movie (2020)": "Movie (2020)"},
+            provider="tmdb",
+            identifier="90011",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "Movie (2020)"
+            root.mkdir()
+            (root / "Movie (2020) - 1080p 2.0ch.mkv").write_bytes(b"video")
+            observed: list[Path] = []
+
+            def strip(video: Path, keep: bool) -> bool:
+                observed.append(video)
+                return True
+
+            status, _, stderr = self.run_cli(
+                parent,
+                ["--type", "movie", "--lookup", str(root)],
+                service=service,
+                cwd=parent,
+                strip=strip,
+            )
+
+            self.assertEqual(status, 0, stderr)
+            expected = (
+                parent
+                / "Movie (2020) [tmdbid=90011]"
+                / "Movie (2020) - 1080p 2.0ch.mkv"
+            )
+            self.assertEqual(observed, [expected])
+            self.assertTrue(expected.exists())
+            self.assertFalse(root.exists())
+
+
+class SubtitleFlowTests(PrepareHarness):
+    def _probe(self, path: Path, **_: object) -> MediaInfo:
+        if path.suffix.casefold() in {".srt", ".ass", ".vtt"}:
+            return MediaInfo(
+                streams=(
+                    StreamInfo(
+                        index=0,
+                        codec_type="subtitle",
+                        codec_name="subrip",
+                    ),
+                )
+            )
+        return MediaInfo(
+            streams=(StreamInfo(index=0, codec_type="video"),)
+        )
+
+    def test_post_rename_matching_for_separate_episodes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subs = root / "Subs"
+            subs.mkdir()
+            for episode in ("01", "02"):
+                (root / f"Show s01e{episode}.mkv").write_bytes(b"")
+                (subs / f"Show s01e{episode} ENG.srt").write_bytes(b"")
+
+            plans: list[EmbedPlan] = []
+
+            def execute(plan: EmbedPlan) -> SimpleNamespace:
+                plans.append(plan)
+                return SimpleNamespace(
+                    output=plan.output,
+                    backup_dir=plan.video.parent / "backup",
+                )
+
+            with patch(
+                "media_tool.subtitles.probe_media",
+                side_effect=self._probe,
+            ), patch(
+                "media_tool.prepare_cli.execute_embed_plan",
+                side_effect=execute,
+            ):
+                status, _, stderr = self.run_cli(
+                    root,
+                    ["--type", "tv"],
+                    actual_embed=True,
+                )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(len(plans), 2)
+            by_video = {plan.video.name: plan for plan in plans}
+            self.assertEqual(
+                set(by_video),
+                {"Show S01E01.mkv", "Show S01E02.mkv"},
+            )
+            for name, plan in by_video.items():
+                episode = name.split("E", 1)[1].split(".", 1)[0]
+                self.assertEqual(
+                    [source.path.name for source in plan.sources],
+                    [f"Show S01E{episode}.en.srt"],
+                )
+
+    def test_post_tvshow_move_matching_for_separate_episodes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for episode in ("01", "02"):
+                (root / f"Show s01e{episode}.mkv").write_bytes(b"")
+                (root / f"Show s01e{episode} ENG.srt").write_bytes(b"")
+
+            plans: list[EmbedPlan] = []
+
+            def execute(plan: EmbedPlan) -> SimpleNamespace:
+                plans.append(plan)
+                return SimpleNamespace(
+                    output=plan.output,
+                    backup_dir=plan.video.parent / "backup",
+                )
+
+            with patch(
+                "media_tool.subtitles.probe_media",
+                side_effect=self._probe,
+            ), patch(
+                "media_tool.prepare_cli.execute_embed_plan",
+                side_effect=execute,
+            ):
+                status, _, stderr = self.run_cli(
+                    root,
+                    ["--type", "tvshow"],
+                    actual_embed=True,
+                )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(len(plans), 2)
+            by_video = {plan.video.name: plan for plan in plans}
+            self.assertEqual(
+                set(by_video),
+                {"Show S01E01.mkv", "Show S01E02.mkv"},
+            )
+            for name, plan in by_video.items():
+                episode = name.split("E", 1)[1].split(".", 1)[0]
+                self.assertEqual(
+                    plan.video.parent,
+                    root / "Show" / "Season 1",
+                )
+                self.assertEqual(
+                    [source.path.name for source in plan.sources],
+                    [f"Show S01E{episode}.en.srt"],
+                )
+
+    def test_post_rename_matching_for_movie_pack_members(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subs = root / "Subs"
+            subs.mkdir()
+            for part in ("1", "2"):
+                (root / f"Movie.Pack.Part.{part}.2020.1080p.mkv").write_bytes(
+                    b""
+                )
+                (subs / f"Movie.Pack.Part.{part}.2020.en.srt").write_bytes(
+                    b""
+                )
+
+            plans: list[EmbedPlan] = []
+
+            def execute(plan: EmbedPlan) -> SimpleNamespace:
+                plans.append(plan)
+                return SimpleNamespace(
+                    output=plan.output,
+                    backup_dir=plan.video.parent / "backup",
+                )
+
+            with patch(
+                "media_tool.subtitles.probe_media",
+                side_effect=self._probe,
+            ), patch(
+                "media_tool.prepare_cli.execute_embed_plan",
+                side_effect=execute,
+            ):
+                status, _, stderr = self.run_cli(
+                    root,
+                    ["--type", "movie"],
+                    actual_embed=True,
+                )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(len(plans), 2)
+            by_video = {plan.video.name: plan for plan in plans}
+            self.assertEqual(
+                set(by_video),
+                {
+                    "Movie Pack Part 1 (2020) - 1080p 2.0ch.mkv",
+                    "Movie Pack Part 2 (2020) - 1080p 2.0ch.mkv",
+                },
+            )
+            for part, plan in zip(
+                ("1", "2"),
+                sorted(plans, key=lambda item: item.video.name),
+            ):
+                self.assertEqual(
+                    [source.path.name for source in plan.sources],
+                    [f"Movie Pack Part {part} (2020).en.srt"],
+                )
+
+    def test_no_subtitle_videos_continue(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("Show s01e01.mkv", "Show s01e02.mkv"):
+                (root / name).write_bytes(b"")
+
+            empty_plan = SimpleNamespace(
+                sources=(),
+                warnings=(),
+                errors=(),
+                options=SimpleNamespace(force=False),
+                video=Path("unused"),
+                output=Path("unused"),
+            )
+            with patch(
+                "media_tool.prepare_cli.build_embed_plan",
+                return_value=empty_plan,
+            ), patch(
+                "media_tool.prepare_cli.execute_embed_plan"
+            ) as execute:
+                status, stdout, stderr = self.run_cli(
+                    root,
+                    ["--type", "tv"],
+                    actual_embed=True,
+                )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(stdout.count("No external subtitles found"), 2)
+            self.assertIn("Prepared 2 video(s).", stdout)
+            self.assertEqual(self.strip.call_count, 2)
+            execute.assert_not_called()
+
+
+class FailureTests(PrepareHarness):
+    def test_strip_failure_stops_subtitles_and_later_videos(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("Show s01e01.mkv", "Show s01e02.mkv"):
+                (root / name).write_bytes(b"")
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "tv"],
+                strip=lambda video, keep: False,
+            )
+
+            self.assertEqual(status, 1)
+            self.assertEqual(self.strip.call_count, 1)
+            self.embed.assert_not_called()
+
+    def test_embed_failure_stops_later_videos(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("Show s01e01.mkv", "Show s01e02.mkv"):
+                (root / name).write_bytes(b"")
+
+            status, _, _ = self.run_cli(
+                root,
+                ["--type", "tv"],
+                embed=lambda video, options: False,
+            )
+
+            self.assertEqual(status, 1)
+            self.assertEqual(self.strip.call_count, 1)
+            self.assertEqual(self.embed.call_count, 1)
+
+    def test_metadata_failure_reports_retained_backup(self) -> None:
+        video = Path("/tmp/Movie.mkv")
+        backup = Path("/tmp/Movie.mkv_20260101-000000.bak")
+        stderr = io.StringIO()
+        with patch(
+            "media_tool.prepare_cli.build_strip_plan",
+            return_value=SimpleNamespace(),
+        ), patch(
+            "media_tool.prepare_cli.execute_strip_plan",
+            side_effect=MetadataExecutionError(
+                "ffmpeg failed",
+                backup_path=backup,
+            ),
+        ), redirect_stderr(stderr):
+            result = _strip(video, False)
+
+        self.assertFalse(result)
+        self.assertIn(f"backup retained: {backup.name}", stderr.getvalue())
+        self.assertIn("ffmpeg failed", stderr.getvalue())
+
+    def test_subtitle_failure_reports_backup_directory(self) -> None:
+        video = Path("/tmp/Movie.mkv")
+        backup = Path("/tmp/backup_20260101-000000")
+        source = SubtitleSource(
+            path=Path("/tmp/Movie.en.srt"),
+            index_path=None,
+            language=None,
+            flags=(),
+            codec_name="subrip",
+            stream_count=1,
+            is_image=False,
+        )
+        plan = EmbedPlan(
+            video=video,
+            output=video,
+            output_container=".mkv",
+            options=SimpleNamespace(force=False, no_default=False),
+            default_language=None,
+            sources=(source,),
+            existing_subtitle_count=0,
+            default_source_index=None,
+        )
+        from media_tool.subtitles import SubtitleExecutionError
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with patch(
+            "media_tool.prepare_cli.build_embed_plan",
+            return_value=plan,
+        ), patch(
+            "media_tool.prepare_cli.execute_embed_plan",
+            side_effect=SubtitleExecutionError(
+                "ffmpeg failed",
+                completed=(video,),
+                backup_dir=backup,
+            ),
+        ), redirect_stdout(stdout), redirect_stderr(stderr):
+            result = _embed_subtitles(video, plan.options)
+
+        self.assertFalse(result)
+        self.assertIn(f"backed up: {video.name}", stderr.getvalue())
+        self.assertIn(
+            f"backup directory: {backup.name}",
+            stderr.getvalue(),
+        )
+
+
+class LookupTests(PrepareHarness):
+    def test_type_is_required(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(SystemExit) as raised:
+                self.run_cli(Path(directory), [])
+        self.assertEqual(raised.exception.code, 2)
+        self.strip.assert_not_called()
+
+    def test_defaults_to_tvdb_and_shares_one_service(self) -> None:
+        service = FakeLookupService()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("Show s01e01.mkv", "Show s01e02.mkv"):
+                (root / name).write_bytes(b"")
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "tv", "--lookup"],
+                service=service,
+            )
+
+        self.assertEqual(status, 0, stderr)
+        self.create.assert_called_once()
+        self.assertEqual(self.create.call_args.args, ("tv", "tvdb"))
+        self.assertFalse(self.create.call_args.kwargs["web_fallback"])
+        self.assertEqual(
+            service.calls,
+            ["Show S01E01", "Show S01E02"],
+        )
+
+    def test_defaults_to_tmdb_for_movies(self) -> None:
+        service = FakeLookupService()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Movie.2020.mkv").write_bytes(b"")
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "movie", "--lookup"],
+                service=service,
+            )
+
+        self.assertEqual(status, 0, stderr)
+        self.create.assert_called_once()
+        self.assertEqual(self.create.call_args.args, ("movie", "tmdb"))
+
+    def test_provider_restrictions_are_preserved(self) -> None:
+        cases = (
+            ["--type", "movie", "--lookup", "--provider", "tvdb"],
+            ["--type", "tv", "--provider", "tmdb"],
+            ["--type", "tv", "--web-fallback"],
+        )
+        for arguments in cases:
+            with self.subTest(arguments=arguments):
+                with tempfile.TemporaryDirectory() as directory:
+                    with self.assertRaises(SystemExit) as raised:
+                        self.run_cli(Path(directory), arguments)
+                self.assertEqual(raised.exception.code, 2)
+                self.create.assert_not_called()
+                self.strip.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

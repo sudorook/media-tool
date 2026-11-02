@@ -12,9 +12,11 @@ from typing import Callable, Sequence
 
 from .cli import main as rename_main
 from .metadata_cli import main as strip_main
+from .prepare_cli import main as prepare_main
 from .subtitles_cli import main as subtitles_main
 
 _COMMANDS: dict[str, Callable[..., int]] = {
+    "prepare": prepare_main,
     "rename": rename_main,
     "strip": strip_main,
     "subtitles": subtitles_main,
@@ -24,7 +26,10 @@ _COMMANDS: dict[str, Callable[..., int]] = {
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="media-tool",
-        description="Normalize names, strip metadata, or embed subtitles.",
+        description=(
+            "Prepare media or run one normalization, stripping, or subtitle "
+            "workflow."
+        ),
     )
     parser.add_argument(
         "command",

@@ -229,9 +229,35 @@ class RenameOperation:
 
 
 @dataclass(frozen=True)
+class TitleMetadata:
+    """Provider metadata retained alongside a normalized title."""
+
+    display_title: str
+    provider: str | None = None
+    identifier: str | None = None
+
+
+@dataclass(frozen=True)
+class NormalizedFilename:
+    """A normalized filename and optional provider metadata."""
+
+    name: str
+    metadata: TitleMetadata | None = None
+
+
+@dataclass(frozen=True)
+class PlannedDestination:
+    """A destination plus optional directory moves needed to reach it."""
+
+    path: Path
+    directory_operations: tuple[RenameOperation, ...] = ()
+
+
+@dataclass(frozen=True)
 class RenamePlan:
     operations: tuple[RenameOperation, ...]
     errors: tuple[str, ...]
+    directory_operations: tuple[RenameOperation, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -883,14 +909,14 @@ def _sanitize_lookup_title(value: str) -> str:
     return title
 
 
-def normalize_filename(
+def normalize_filename_details(
     filename: str,
     *,
     version_label: str | None = None,
     is_tv: bool = False,
-    title_lookup: Callable[[str], str] | None = None,
-) -> str | None:
-    """Return a normalized filename or ``None`` for unsupported media."""
+    title_lookup: Callable[[str], str | TitleMetadata] | None = None,
+) -> NormalizedFilename | None:
+    """Return a normalized filename and any provider metadata."""
 
     kind = classify_media(filename)
     if kind is None:
@@ -923,6 +949,7 @@ def normalize_filename(
         else:
             metadata = MediaMetadata(title=stem, language=None)
 
+    lookup_metadata: TitleMetadata | None = None
     if metadata.title:
         title = cleanup_title(metadata.title, is_tv=is_tv)
         if not title:
@@ -930,7 +957,12 @@ def normalize_filename(
                 f"{filename!r} has no usable title after cleanup"
             )
         if title_lookup is not None:
-            title = _sanitize_lookup_title(title_lookup(title))
+            resolved = title_lookup(title)
+            if isinstance(resolved, TitleMetadata):
+                lookup_metadata = resolved
+                title = _sanitize_lookup_title(resolved.display_title)
+            else:
+                title = _sanitize_lookup_title(resolved)
     else:
         title = ""
 
@@ -947,7 +979,28 @@ def normalize_filename(
     if not parts:
         raise InvalidFilenameError(f"{filename!r} produces an empty filename")
 
-    return f"{'.'.join(parts)}{suffix}"
+    return NormalizedFilename(
+        name=f"{'.'.join(parts)}{suffix}",
+        metadata=lookup_metadata,
+    )
+
+
+def normalize_filename(
+    filename: str,
+    *,
+    version_label: str | None = None,
+    is_tv: bool = False,
+    title_lookup: Callable[[str], str | TitleMetadata] | None = None,
+) -> str | None:
+    """Return a normalized filename or ``None`` for unsupported media."""
+
+    normalized = normalize_filename_details(
+        filename,
+        version_label=version_label,
+        is_tv=is_tv,
+        title_lookup=title_lookup,
+    )
+    return normalized.name if normalized is not None else None
 
 
 def build_rename_plan(
@@ -955,14 +1008,19 @@ def build_rename_plan(
     *,
     labeler: Callable[[Path], str] | None = None,
     is_tv: bool = False,
-    title_lookup: Callable[[str], str] | None = None,
+    title_lookup: Callable[[str], str | TitleMetadata] | None = None,
     sources: Iterable[Path] | None = None,
+    destination_builder: (
+        Callable[[Path, str, TitleMetadata | None], Path | PlannedDestination]
+        | None
+    ) = None,
 ) -> RenamePlan:
     """Validate selected renames before anything is moved."""
 
     candidates: list[RenameOperation] = []
     errors: list[str] = []
     destinations: dict[str, Path] = {}
+    directory_candidates: dict[str, RenameOperation] = {}
     selected = (
         sorted(directory.iterdir(), key=lambda path: path.name)
         if sources is None
@@ -988,22 +1046,53 @@ def build_rename_plan(
                 if kind is MediaKind.VIDEO and labeler is not None
                 else None
             )
-            destination_name = normalize_filename(
+            normalized = normalize_filename_details(
                 source.name,
                 version_label=version_label,
                 is_tv=is_tv,
                 title_lookup=title_lookup,
             )
+            if normalized is None:
+                continue
+            planned = (
+                destination_builder(
+                    source,
+                    normalized.name,
+                    normalized.metadata,
+                )
+                if destination_builder is not None
+                else source.with_name(normalized.name)
+            )
+            if isinstance(planned, PlannedDestination):
+                destination = planned.path
+                for directory_operation in planned.directory_operations:
+                    previous_directory = directory_candidates.get(
+                        str(directory_operation.source)
+                    )
+                    if (
+                        previous_directory is not None
+                        and previous_directory.destination
+                        != directory_operation.destination
+                    ):
+                        raise InvalidFilenameError(
+                            f"conflicting directory renames for "
+                            f"{directory_operation.source.name!r}"
+                        )
+                    directory_candidates[
+                        str(directory_operation.source)
+                    ] = directory_operation
+            else:
+                destination = planned
         except (InvalidFilenameError, MediaProbeError) as error:
             errors.append(str(error))
             continue
-        if destination_name is None or destination_name == source.name:
+        if destination == source:
             continue
 
-        destination = source.with_name(destination_name)
         if destination.exists() or destination.is_symlink():
             errors.append(
-                f"{source.name!r} would overwrite existing {destination.name!r}"
+                f"{source.name!r} would overwrite existing "
+                f"{destination.name!r}"
             )
             continue
 
@@ -1017,18 +1106,67 @@ def build_rename_plan(
             continue
 
         destinations[key] = source
-        candidates.append(RenameOperation(source=source, destination=destination))
+        candidates.append(
+            RenameOperation(source=source, destination=destination)
+        )
+
+    directory_keys: dict[str, RenameOperation] = {}
+    directory_operations: list[RenameOperation] = []
+    for operation in directory_candidates.values():
+        if not operation.source.is_dir():
+            errors.append(
+                f"directory source does not exist: "
+                f"{operation.source.name!r}"
+            )
+            continue
+        if operation.source == operation.destination:
+            continue
+        if (
+            operation.destination.exists()
+            or operation.destination.is_symlink()
+        ):
+            errors.append(
+                f"{operation.source.name!r} would overwrite existing "
+                f"{operation.destination.name!r}"
+            )
+            continue
+        key = str(operation.destination).casefold()
+        previous_directory = directory_keys.get(key)
+        if previous_directory is not None:
+            errors.append(
+                f"{operation.source.name!r} and "
+                f"{previous_directory.source.name!r} both map to "
+                f"{operation.destination.name!r}"
+            )
+            continue
+        directory_keys[key] = operation
+        directory_operations.append(operation)
 
     if errors:
-        return RenamePlan(operations=(), errors=tuple(errors))
-    return RenamePlan(operations=tuple(candidates), errors=())
+        return RenamePlan(
+            operations=(),
+            errors=tuple(errors),
+            directory_operations=(),
+        )
+    return RenamePlan(
+        operations=tuple(candidates),
+        errors=(),
+        directory_operations=tuple(directory_operations),
+    )
 
-
-def execute_rename_plan(plan: RenamePlan) -> tuple[RenameOperation, ...]:
+def execute_rename_plan(
+    plan: RenamePlan,
+    *,
+    create_parents: bool = False,
+) -> tuple[RenameOperation, ...]:
     """Execute a validated plan, stopping on the first filesystem failure."""
 
     if plan.errors:
         raise ValueError("cannot execute a plan containing validation errors")
+    if plan.directory_operations:
+        raise ValueError(
+            "directory operations require an organization executor"
+        )
 
     completed: list[RenameOperation] = []
     for operation in plan.operations:
@@ -1038,6 +1176,11 @@ def execute_rename_plan(plan: RenamePlan) -> tuple[RenameOperation, ...]:
                 completed,
             )
         try:
+            if create_parents:
+                operation.destination.parent.mkdir(
+                    parents=True,
+                    exist_ok=True,
+                )
             operation.source.rename(operation.destination)
         except OSError as error:
             raise RenameExecutionError(

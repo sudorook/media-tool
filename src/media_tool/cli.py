@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 from .lookup import (
     LookupCancelled,
@@ -23,12 +23,41 @@ from .naming import (
     build_rename_plan,
     execute_rename_plan,
 )
+from .movie import MovieOrganizer
+from .naming import TitleMetadata
 from .prepare import PrepareError, resolve_media_target
 from .probe import format_version_label, probe_media
+from .tvshow import TvshowOrganizer
 
 
 def _movie_version_label(path: Path) -> str:
     return format_version_label(probe_media(path))
+
+
+def _preview_path(path: Path, root: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _preview_directory(path: Path, root: Path) -> str:
+    if path == root:
+        return f"{path.name}/"
+    return f"{_preview_path(path, root)}/"
+
+
+def _cached_lookup(
+    resolver: Callable[[str], TitleMetadata],
+) -> Callable[[str], TitleMetadata]:
+    cache: dict[str, TitleMetadata] = {}
+
+    def lookup(title: str) -> TitleMetadata:
+        if title not in cache:
+            cache[title] = resolver(title)
+        return cache[title]
+
+    return lookup
 
 
 def _select_provider_match(
@@ -80,8 +109,12 @@ def _parser(prog: str = "vidname-cleanup") -> argparse.ArgumentParser:
         "--type",
         dest="media_type",
         required=True,
-        choices=("movie", "tv"),
-        help="media type; movie adds Jellyfin version labels",
+        choices=("movie", "tv", "tvshow"),
+        help=(
+            "media type; movie organizes movies into folders, tv renames "
+            "in place, and tvshow organizes episodes into show/season "
+            "folders"
+        ),
     )
     parser.add_argument(
         "--lookup",
@@ -92,8 +125,8 @@ def _parser(prog: str = "vidname-cleanup") -> argparse.ArgumentParser:
         "--provider",
         choices=("tmdb", "tvdb"),
         help=(
-            "metadata provider; defaults to tmdb for movies and tvdb for tv; "
-            "requires --lookup"
+            "metadata provider; defaults to tmdb for movies and tvdb for "
+            "tv/tvshow; requires --lookup"
         ),
     )
     parser.add_argument(
@@ -129,7 +162,7 @@ def main(
         and provider_name == "tvdb"
         and arguments.media_type == "movie"
     ):
-        parser.error("--provider tvdb supports --type tv only")
+        parser.error("--provider tvdb supports --type tv or tvshow only")
 
     try:
         target = resolve_media_target(arguments.target)
@@ -140,6 +173,11 @@ def main(
     labeler = (
         _movie_version_label if arguments.media_type == "movie" else None
     )
+    organizer = None
+    if arguments.media_type == "movie":
+        organizer = MovieOrganizer(target.root)
+    elif arguments.media_type == "tvshow":
+        organizer = TvshowOrganizer(target.root)
     title_lookup = None
     if arguments.lookup:
         try:
@@ -151,15 +189,20 @@ def main(
         except LookupError as error:
             print(f"error: cannot configure lookup: {error}", file=sys.stderr)
             return 1
-        title_lookup = service.resolve_title
+        title_lookup = _cached_lookup(service.resolve_name)
+    if organizer is not None:
+        organizer.analyze(target.sources, title_lookup=title_lookup)
 
     try:
         plan = build_rename_plan(
             target.root,
             labeler=labeler,
-            is_tv=arguments.media_type == "tv",
+            is_tv=arguments.media_type in {"tv", "tvshow"},
             title_lookup=title_lookup,
             sources=target.sources,
+            destination_builder=(
+                organizer.destination if organizer is not None else None
+            ),
         )
     except OSError as error:
         print(f"error: cannot scan current directory: {error}", file=sys.stderr)
@@ -173,13 +216,26 @@ def main(
             print(f"error: {error}", file=sys.stderr)
         return 1
 
-    if not plan.operations:
+    if not plan.operations and not plan.directory_operations:
         print("Nothing to rename.")
         return 0
 
     print("Planned renames:")
+    for operation in plan.directory_operations:
+        print(
+            f"  {_preview_directory(operation.source, target.root)} -> "
+            f"{_preview_directory(operation.destination, target.root)}"
+        )
     for operation in plan.operations:
-        print(f"  {operation.source.name} -> {operation.destination.name}")
+        if organizer is None:
+            print(
+                f"  {operation.source.name} -> {operation.destination.name}"
+            )
+        else:
+            print(
+                f"  {_preview_path(operation.source, target.root)} -> "
+                f"{_preview_path(operation.destination, target.root)}"
+            )
 
     try:
         answer = input("Rename these files? [y/N] ").strip().casefold()
@@ -190,7 +246,11 @@ def main(
         return 0
 
     try:
-        completed = execute_rename_plan(plan)
+        completed = (
+            organizer.execute(plan)
+            if organizer is not None
+            else execute_rename_plan(plan)
+        )
     except RenameExecutionError as error:
         for operation in error.completed:
             print(

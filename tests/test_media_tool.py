@@ -22,6 +22,7 @@ from media_tool import (
     normalize_filename,
     resolve_language,
 )
+from media_tool.naming import PlannedDestination, TitleMetadata
 
 
 class LanguageResolutionTests(unittest.TestCase):
@@ -412,6 +413,78 @@ class RenamePlanTests(unittest.TestCase):
             self.assertTrue(plan.errors)
             self.assertEqual(plan.operations, ())
 
+    def test_destination_builder_moves_unchanged_names(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Movie (2020).mkv"
+            source.write_bytes(b"video")
+            destination = root / "Organized" / "Movie (2020).mkv"
+
+            plan = build_rename_plan(
+                root,
+                destination_builder=lambda path, name, metadata: (
+                    root / "Organized" / name
+                ),
+            )
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(
+                plan.operations,
+                (RenameOperation(source=source, destination=destination),),
+            )
+
+    def test_destination_metadata_and_directory_operations(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "uploader"
+            root.mkdir()
+            source = root / "Movie.2020.mkv"
+            source.write_bytes(b"video")
+            canonical = parent / "Movie (2020)"
+            seen: list[TitleMetadata | None] = []
+
+            def destination_builder(
+                path: Path,
+                name: str,
+                metadata: TitleMetadata | None,
+            ) -> PlannedDestination:
+                seen.append(metadata)
+                return PlannedDestination(
+                    path=canonical / name,
+                    directory_operations=(
+                        RenameOperation(source=root, destination=canonical),
+                    ),
+                )
+
+            plan = build_rename_plan(
+                root,
+                title_lookup=lambda title: TitleMetadata(
+                    "Movie (2020)",
+                    "tmdb",
+                    "90011",
+                ),
+                destination_builder=destination_builder,
+            )
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(
+                seen,
+                [TitleMetadata("Movie (2020)", "tmdb", "90011")],
+            )
+            self.assertEqual(
+                plan.directory_operations,
+                (RenameOperation(source=root, destination=canonical),),
+            )
+            self.assertEqual(
+                plan.operations,
+                (
+                    RenameOperation(
+                        source=source,
+                        destination=canonical / "Movie (2020).mkv",
+                    ),
+                ),
+            )
+
     def test_rejects_empty_cleaned_stem(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -746,6 +819,29 @@ class RenameExecutionTests(unittest.TestCase):
             self.assertFalse(source.exists())
             self.assertEqual(
                 destination.read_text(encoding="utf-8"), "subtitle"
+            )
+
+    def test_creates_destination_parents_when_requested(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Movie.2020.srt"
+            destination = (
+                root / "Organized" / "Season 1" / "Movie (2020).srt"
+            )
+            source.write_text("subtitle", encoding="utf-8")
+            plan = RenamePlan(
+                operations=(
+                    RenameOperation(source=source, destination=destination),
+                ),
+                errors=(),
+            )
+
+            completed = execute_rename_plan(plan, create_parents=True)
+
+            self.assertEqual(completed, plan.operations)
+            self.assertEqual(
+                destination.read_text(encoding="utf-8"),
+                "subtitle",
             )
 
     def test_refuses_destination_created_after_validation(self) -> None:

@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 from media_tool.cli import _select_provider_match, main
 from media_tool.lookup import LookupCancelled, LookupError, ProviderMatch
+from media_tool.naming import TitleMetadata
 
 
 class FakeLookupService:
@@ -33,6 +34,23 @@ class FakeLookupService:
             return self.replacements[title]
         except KeyError as error:
             raise AssertionError(f"unexpected lookup for {title!r}") from error
+
+    def resolve_name(self, title: str) -> TitleMetadata:
+        return TitleMetadata(self.resolve_title(title))
+
+
+class FakeMetadataLookupService(FakeLookupService):
+    def __init__(self, replacements, provider, identifier) -> None:
+        super().__init__(replacements)
+        self.provider = provider
+        self.identifier = identifier
+
+    def resolve_name(self, title: str) -> TitleMetadata:
+        return TitleMetadata(
+            self.resolve_title(title),
+            self.provider,
+            self.identifier,
+        )
 
 
 class CliHarness(unittest.TestCase):
@@ -269,7 +287,7 @@ class TargetTests(CliHarness):
             )
 
             self.assertEqual(status, 0, stderr)
-            self.assertEqual(service.calls, ["Movie (2020)", "Movie (2020)"])
+            self.assertEqual(service.calls, ["Movie (2020)"])
             self.assertEqual(
                 [
                     call.args[0].name
@@ -279,10 +297,15 @@ class TargetTests(CliHarness):
             )
             self.assertEqual(
                 sorted(path.name for path in root.iterdir()),
+                ["Movie (2020)", "Other.2020.1080p.mkv"],
+            )
+            self.assertEqual(
+                sorted(
+                    path.name for path in (root / "Movie (2020)").iterdir()
+                ),
                 [
                     "Movie (2020) - 1080p 2.0ch.mkv",
                     "Movie (2020).en.srt",
-                    "Other.2020.1080p.mkv",
                 ],
             )
 
@@ -330,6 +353,49 @@ class TargetTests(CliHarness):
                         )
                     self.assertEqual(sample.read_bytes(), b"sample")
                 self.create.assert_not_called()
+
+    def test_recursive_lookup_skips_extras_directory(self) -> None:
+        service = FakeLookupService(
+            {"Example Film (1985)": "Example Film (1985)"}
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Example.Film.1985.1080p.mkv").write_bytes(b"")
+            (root / "sample.mkv").write_bytes(b"")
+            (root / "info.txt").write_text("notes", encoding="utf-8")
+            extras = root / "Extras"
+            extras.mkdir()
+            for name in (
+                "How 'Example Film' Was Filmed.mkv",
+                "Interview with Example Cinematographer.mkv",
+                "Trailer.mkv",
+            ):
+                (extras / name).write_bytes(b"extra")
+
+            status, stdout, stderr = self.run_cli(
+                root,
+                ["--type", "movie", "--lookup"],
+                service=service,
+            )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(service.calls, ["Example Film (1985)"])
+            self.confirm.assert_called_once()
+            self.assertNotIn("Example Cinematographer", stdout)
+            self.assertEqual(
+                sorted(path.name for path in extras.iterdir()),
+                [
+                    "How 'Example Film' Was Filmed.mkv",
+                    "Interview with Example Cinematographer.mkv",
+                    "Trailer.mkv",
+                ],
+            )
+            self.assertTrue(
+                all(
+                    path.read_bytes() == b"extra"
+                    for path in extras.iterdir()
+                )
+            )
 
     def test_multi_season_tree_uses_one_combined_plan(self) -> None:
         service = FakeLookupService(
@@ -410,6 +476,297 @@ class TargetTests(CliHarness):
                 self.create.assert_not_called()
 
 
+class TvshowTargetTests(CliHarness):
+    def test_organizes_single_episode_and_companion(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Show.S01E02.mkv").write_bytes(b"video")
+            (root / "Show.S01E02.en.srt").write_bytes(b"subtitle")
+
+            status, stdout, stderr = self.run_cli(
+                root,
+                ["--type", "tvshow"],
+            )
+
+            self.assertEqual(status, 0, stderr)
+            season = root / "Show" / "Season 1"
+            self.assertEqual(
+                (season / "Show S01E02.mkv").read_bytes(),
+                b"video",
+            )
+            self.assertEqual(
+                (season / "Show S01E02.en.srt").read_bytes(),
+                b"subtitle",
+            )
+            self.confirm.assert_called_once()
+            self.assertIn("Show/Season 1/Show S01E02.mkv", stdout)
+
+    def test_reuses_existing_show_root(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            show = root / "Show"
+            show.mkdir()
+            (show / "Show.S02E01.mkv").write_bytes(b"video")
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "tvshow", str(show)],
+                cwd=root,
+            )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(
+                (show / "Season 2" / "Show S02E01.mkv").read_bytes(),
+                b"video",
+            )
+            self.assertFalse((show / "Show").exists())
+
+    def test_organizes_multiple_seasons_and_removes_emptied_dirs(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            loose = root / "Loose"
+            loose.mkdir()
+            (loose / "Show.S01E01.mkv").write_bytes(b"first")
+            (root / "Show.S00E01.mkv").write_bytes(b"special")
+            (root / "Show.S02E01.mkv").write_bytes(b"second")
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "tvshow"],
+            )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertFalse(loose.exists())
+            self.assertEqual(
+                (root / "Show" / "Season 0" / "Show S00E01.mkv").read_bytes(),
+                b"special",
+            )
+            self.assertEqual(
+                (root / "Show" / "Season 1" / "Show S01E01.mkv").read_bytes(),
+                b"first",
+            )
+            self.assertEqual(
+                (root / "Show" / "Season 2" / "Show S02E01.mkv").read_bytes(),
+                b"second",
+            )
+            self.confirm.assert_called_once()
+
+    def test_tv_remains_in_place(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Show.S01E01.mkv").write_bytes(b"video")
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "tv"],
+            )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(
+                (root / "Show S01E01.mkv").read_bytes(),
+                b"video",
+            )
+            self.assertFalse((root / "Show").exists())
+
+    def test_canonical_layout_needs_no_prompt(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            season = root / "Show" / "Season 1"
+            season.mkdir(parents=True)
+            video = season / "Show S01E01.mkv"
+            video.write_bytes(b"video")
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "tvshow", str(season)],
+                cwd=root,
+            )
+
+            self.assertEqual(status, 0, stderr)
+            self.confirm.assert_not_called()
+            self.assertEqual(video.read_bytes(), b"video")
+
+    def test_lookup_corrected_show_name_controls_folder(self) -> None:
+        service = FakeLookupService(
+            {
+                "Show S01E01": "Official Show (2021) S01E01 - Pilot",
+            }
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Show.S01E01.mkv").write_bytes(b"video")
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "tvshow", "--lookup"],
+                service=service,
+            )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(service.calls, ["Show S01E01"])
+            self.assertEqual(
+                (
+                    root
+                    / "Official Show (2021)"
+                    / "Season 1"
+                    / "Official Show (2021) S01E01 - Pilot.mkv"
+                ).read_bytes(),
+                b"video",
+            )
+
+    def test_lookup_adds_tvdb_id_and_canonicalizes_show_root(self) -> None:
+        service = FakeMetadataLookupService(
+            {"Show S01E01": "Show (2020) S01E01"},
+            "tvdb",
+            "123",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "Show"
+            root.mkdir()
+            (root / "Show.S01E01.mkv").write_bytes(b"video")
+
+            status, _, stderr = self.run_cli(
+                parent,
+                ["--type", "tvshow", "--lookup", str(root)],
+                service=service,
+                cwd=parent,
+            )
+
+            self.assertEqual(status, 0, stderr)
+            canonical = parent / "Show (2020) [tvdbid=123]"
+            self.assertFalse(root.exists())
+            self.assertEqual(
+                (
+                    canonical
+                    / "Season 1"
+                    / "Show (2020) S01E01.mkv"
+                ).read_bytes(),
+                b"video",
+            )
+
+    def test_tvshow_defaults_to_tvdb(self) -> None:
+        service = FakeLookupService({"Show S01E01": "Show S01E01"})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Show.S01E01.mkv").write_bytes(b"video")
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "tvshow", "--lookup"],
+                service=service,
+            )
+
+        self.assertEqual(status, 0, stderr)
+        self.create.assert_called_once()
+        self.assertEqual(self.create.call_args.args, ("tv", "tvdb"))
+
+
+class MovieFolderTests(CliHarness):
+    def test_offline_movie_gets_a_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Movie.2020.mkv").write_bytes(b"video")
+
+            status, stdout, stderr = self.run_cli(
+                root,
+                ["--type", "movie"],
+            )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(
+                (
+                    root
+                    / "Movie (2020)"
+                    / "Movie (2020) - 1080p 2.0ch.mkv"
+                ).read_bytes(),
+                b"video",
+            )
+            self.assertIn("Movie (2020)/Movie (2020) - 1080p 2.0ch.mkv", stdout)
+
+    def test_lookup_adds_tmdb_id_to_movie_folder(self) -> None:
+        service = FakeMetadataLookupService(
+            {"Movie (2020)": "Movie (2020)"},
+            "tmdb",
+            "90011",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Movie.2020.mkv").write_bytes(b"video")
+            (root / "Movie.2020.en.srt").write_bytes(b"subtitle")
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "movie", "--lookup"],
+                service=service,
+            )
+
+            self.assertEqual(status, 0, stderr)
+            folder = root / "Movie (2020) [tmdbid=90011]"
+            self.assertEqual(
+                sorted(path.name for path in folder.iterdir()),
+                [
+                    "Movie (2020) - 1080p 2.0ch.mkv",
+                    "Movie (2020).en.srt",
+                ],
+            )
+
+    def test_matching_uploader_root_is_canonicalized_with_id(self) -> None:
+        service = FakeMetadataLookupService(
+            {"Movie (2020)": "Movie (2020)"},
+            "tmdb",
+            "90011",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "Movie.2020.1080p"
+            root.mkdir()
+            (root / "Movie.2020.mkv").write_bytes(b"video")
+
+            status, stdout, stderr = self.run_cli(
+                parent,
+                ["--type", "movie", "--lookup", str(root)],
+                service=service,
+                cwd=parent,
+            )
+
+            self.assertEqual(status, 0, stderr)
+            canonical = parent / "Movie (2020) [tmdbid=90011]"
+            self.assertFalse(root.exists())
+            self.assertEqual(
+                (
+                    canonical / "Movie (2020) - 1080p 2.0ch.mkv"
+                ).read_bytes(),
+                b"video",
+            )
+            self.assertIn("Movie.2020.1080p/ ->", stdout)
+
+    def test_tv_lookup_does_not_add_ids(self) -> None:
+        service = FakeMetadataLookupService(
+            {"Show S01E01": "Show (2020) S01E01"},
+            "tvdb",
+            "123",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Show.S01E01.mkv").write_bytes(b"video")
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "tv", "--lookup"],
+                service=service,
+            )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(
+                (root / "Show (2020) S01E01.mkv").read_bytes(),
+                b"video",
+            )
+            self.assertNotIn("tvdbid", " ".join(path.name for path in root.iterdir()))
+
+
 class LookupExecutionTests(CliHarness):
     def test_corrects_movie_and_companion_subtitle(self) -> None:
         service = FakeLookupService({"Movie (2020)": "Official Movie (2021)"})
@@ -427,14 +784,21 @@ class LookupExecutionTests(CliHarness):
             self.assertEqual(status, 0, stderr)
             self.assertIn("Official Movie (2021)", stdout)
             self.assertEqual(
-                sorted(path.name for path in root.iterdir()),
+                [path.name for path in root.iterdir()],
+                ["Official Movie (2021)"],
+            )
+            self.assertEqual(
+                sorted(
+                    path.name
+                    for path in (root / "Official Movie (2021)").iterdir()
+                ),
                 [
                     "Official Movie (2021) - 1080p 2.0ch.mkv",
                     "Official Movie (2021).en.srt",
                 ],
             )
 
-        self.assertEqual(service.calls, ["Movie (2020)", "Movie (2020)"])
+        self.assertEqual(service.calls, ["Movie (2020)"])
 
     def test_corrects_tv_episode(self) -> None:
         service = FakeLookupService(
@@ -519,6 +883,13 @@ class LookupExecutionTests(CliHarness):
             self.assertIn("Nothing to rename", second_stdout)
             self.assertEqual(
                 [path.name for path in root.iterdir()],
+                ["Official Movie (2021)"],
+            )
+            self.assertEqual(
+                [
+                    path.name
+                    for path in (root / "Official Movie (2021)").iterdir()
+                ],
                 ["Official Movie (2021) - 1080p 2.0ch.mkv"],
             )
 

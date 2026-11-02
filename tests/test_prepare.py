@@ -90,6 +90,36 @@ class CurrentDirectoryTests(unittest.TestCase):
                 ["Movie.2020.mkv", "Other.2020.mkv"],
             )
 
+    def test_recursive_tree_skips_extras_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_files(
+                root,
+                "Example.Film.1985.mkv",
+                "info.txt",
+                "sample.mkv",
+                "Extras/Interview with Example Cinematographer.mkv",
+                "Extras/How 'Example Film' Was Filmed.mkv",
+                "eXtRaS/Nested Bonus Clip.mkv",
+                "Featurettes/Featurette.mkv",
+                "Behind.The.Scenes/Making Of.mkv",
+                "Deleted-Scenes/Deleted Scene.mkv",
+                "Interviews/Cast Interview.mkv",
+                "Samples/clip.mov",
+                "Trailers/Trailer.mkv",
+            )
+
+            target = resolve_media_target(root)
+
+            self.assertEqual(
+                target.videos,
+                ((root / "Example.Film.1985.mkv").resolve(),),
+            )
+            self.assertEqual(
+                {path.name for path in target.sources},
+                {"Example.Film.1985.mkv", "info.txt", "sample.mkv"},
+            )
+
     def test_multi_season_tree_selects_episodes_but_not_extras(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

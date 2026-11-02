@@ -1,0 +1,321 @@
+# SPDX-FileCopyrightText: 2026 sudorook <daemon@nullcodon.com>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Tests for Jellyfin-style TV show folder organization."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from media_tool.naming import (
+    InvalidFilenameError,
+    TitleMetadata,
+    build_rename_plan,
+)
+from media_tool.tvshow import TvshowOrganizer
+
+
+class DestinationTests(unittest.TestCase):
+    def test_builds_show_and_season_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            organizer = TvshowOrganizer(root)
+            source = root / "Show.S01E02.mkv"
+
+            destination = organizer.destination(
+                source,
+                "Show (2020) S01E02 - Title.mkv",
+            ).path
+
+            self.assertEqual(
+                destination,
+                root / "Show (2020)" / "Season 1" / destination.name,
+            )
+
+    def test_uses_season_zero_for_specials(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            organizer = TvshowOrganizer(root)
+
+            destination = organizer.destination(
+                root / "Show.S00E01.mkv",
+                "Show S00E01 - Special.mkv",
+            ).path
+
+            self.assertEqual(destination.parent, root / "Show" / "Season 0")
+
+    def test_moves_subtitles_and_audio_with_the_episode(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            organizer = TvshowOrganizer(root)
+            source = root / "Show.S01E02.mkv"
+
+            subtitle = organizer.destination(
+                source,
+                "Show (2020) S01E02 - Title.en.srt",
+            ).path
+            audio = organizer.destination(
+                source,
+                "Show (2020) S01E02 - Title.en.flac",
+            ).path
+
+            self.assertEqual(subtitle.parent, audio.parent)
+            self.assertEqual(
+                subtitle.parent,
+                root / "Show (2020)" / "Season 1",
+            )
+
+    def test_reuses_show_root_without_duplicate_year(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            show_root = root / "Show"
+            show_root.mkdir()
+            source = show_root / "Show.S01E01.mkv"
+            source.write_bytes(b"video")
+            organizer = TvshowOrganizer(show_root)
+            organizer.analyze((source,))
+
+            destination = organizer.destination(
+                source,
+                "Show (2020) S01E01.mkv",
+            ).path
+
+            self.assertEqual(
+                destination,
+                root / "Show (2020)" / "Season 1" / "Show (2020) S01E01.mkv",
+            )
+
+    def test_reuses_show_parent_from_season_root(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            season_root = root / "Show (2020)" / "Season 1"
+            season_root.mkdir(parents=True)
+            source = season_root / "Show.S02E01.mkv"
+            source.write_bytes(b"video")
+            organizer = TvshowOrganizer(season_root)
+            organizer.analyze((source,))
+
+            destination = organizer.destination(
+                source,
+                "Show (2020) S02E01.mkv",
+            ).path
+
+            self.assertEqual(
+                destination,
+                root / "Show (2020)" / "Season 2" / "Show (2020) S02E01.mkv",
+            )
+
+    def test_rejects_titles_without_episode_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            organizer = TvshowOrganizer(Path(directory))
+
+            with self.assertRaisesRegex(
+                InvalidFilenameError,
+                "no supported SxxEyy",
+            ):
+                organizer.destination(
+                    Path(directory) / "Show.mkv",
+                    "Show.mkv",
+                )
+
+    def test_rejects_symlinked_destination_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "outside"
+            target.mkdir()
+            (root / "Show").symlink_to(target, target_is_directory=True)
+            organizer = TvshowOrganizer(root)
+
+            with self.assertRaisesRegex(InvalidFilenameError, "symlink"):
+                organizer.destination(
+                    root / "Show.S01E01.mkv",
+                    "Show S01E01.mkv",
+                )
+
+
+
+    def test_adds_tvdb_id_and_canonicalizes_show_root(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "Show"
+            root.mkdir()
+            video = root / "Show.S01E01.mkv"
+            video.write_bytes(b"video")
+            organizer = TvshowOrganizer(root)
+            organizer.analyze((video,))
+            plan = build_rename_plan(
+                root,
+                is_tv=True,
+                sources=(video,),
+                destination_builder=organizer.destination,
+                title_lookup=lambda title: TitleMetadata(
+                    "Show (2020) S01E01",
+                    "tvdb",
+                    "123",
+                ),
+            )
+
+            self.assertFalse(plan.errors)
+            canonical = parent / "Show (2020) [tvdbid=123]"
+            self.assertEqual(
+                plan.directory_operations[0].destination,
+                canonical,
+            )
+
+            organizer.execute(plan)
+
+            self.assertFalse(root.exists())
+            self.assertEqual(
+                (canonical / "Season 1" / "Show (2020) S01E01.mkv").read_bytes(),
+                b"video",
+            )
+
+    def test_offline_show_root_id_is_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "Show (2020) [tvdbid=123]"
+            season = root / "Season 1"
+            season.mkdir(parents=True)
+            video = season / "Show S01E01.mkv"
+            video.write_bytes(b"video")
+            organizer = TvshowOrganizer(root)
+            organizer.analyze((video,))
+
+            destination = organizer.destination(
+                video,
+                "Show S01E01.mkv",
+            )
+
+            self.assertEqual(destination.path, video)
+            self.assertEqual(destination.directory_operations, ())
+
+    def test_root_rename_failure_changes_no_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "Show"
+            root.mkdir()
+            video = root / "Show.S01E01.mkv"
+            video.write_bytes(b"video")
+            organizer = TvshowOrganizer(root)
+            organizer.analyze((video,))
+            plan = build_rename_plan(
+                root,
+                is_tv=True,
+                sources=(video,),
+                destination_builder=organizer.destination,
+                title_lookup=lambda title: TitleMetadata(
+                    "Show (2020) S01E01",
+                    "tvdb",
+                    "123",
+                ),
+            )
+            (parent / "Show (2020) [tvdbid=123]").mkdir()
+
+            from media_tool.naming import RenameExecutionError
+
+            with self.assertRaises(RenameExecutionError):
+                organizer.execute(plan)
+
+            self.assertEqual(video.read_bytes(), b"video")
+
+class ExecutionTests(unittest.TestCase):
+    def test_moves_files_and_removes_emptied_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old = root / "Old"
+            old.mkdir()
+            video = old / "Show.S01E01.mkv"
+            subtitle = old / "Show.S01E01.en.srt"
+            video.write_bytes(b"video")
+            subtitle.write_bytes(b"subtitle")
+            organizer = TvshowOrganizer(root)
+            plan = build_rename_plan(
+                root,
+                is_tv=True,
+                sources=(video, subtitle),
+                destination_builder=organizer.destination,
+            )
+
+            completed = organizer.execute(plan)
+
+            self.assertEqual(len(completed), 2)
+            self.assertFalse(old.exists())
+            season = root / "Show" / "Season 1"
+            self.assertEqual(
+                (season / "Show S01E01.mkv").read_bytes(),
+                b"video",
+            )
+            self.assertEqual(
+                (season / "Show S01E01.en.srt").read_bytes(),
+                b"subtitle",
+            )
+
+    def test_preserves_nonempty_source_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old = root / "Old"
+            old.mkdir()
+            video = old / "Show.S01E01.mkv"
+            video.write_bytes(b"video")
+            (old / "info.txt").write_text("notes", encoding="utf-8")
+            organizer = TvshowOrganizer(root)
+            plan = build_rename_plan(
+                root,
+                is_tv=True,
+                sources=(video,),
+                destination_builder=organizer.destination,
+            )
+
+            organizer.execute(plan)
+
+            self.assertTrue(old.is_dir())
+            self.assertEqual(
+                (old / "info.txt").read_text(encoding="utf-8"),
+                "notes",
+            )
+
+    def test_never_removes_target_root(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Show.S01E01.mkv"
+            video.write_bytes(b"video")
+            organizer = TvshowOrganizer(root)
+            plan = build_rename_plan(
+                root,
+                is_tv=True,
+                sources=(video,),
+                destination_builder=organizer.destination,
+            )
+
+            organizer.execute(plan)
+
+            self.assertTrue(root.is_dir())
+            self.assertTrue((root / "Show" / "Season 1").is_dir())
+
+    def test_rejects_existing_destination_before_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Show.S01E01.mkv"
+            video.write_bytes(b"video")
+            destination = root / "Show" / "Season 1" / "Show S01E01.mkv"
+            destination.parent.mkdir(parents=True)
+            destination.write_bytes(b"existing")
+            organizer = TvshowOrganizer(root)
+
+            plan = build_rename_plan(
+                root,
+                is_tv=True,
+                sources=(video,),
+                destination_builder=organizer.destination,
+            )
+
+            self.assertTrue(plan.errors)
+            self.assertEqual(video.read_bytes(), b"video")
+            self.assertEqual(destination.read_bytes(), b"existing")
+
+
+if __name__ == "__main__":
+    unittest.main()

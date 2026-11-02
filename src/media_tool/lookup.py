@@ -18,6 +18,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Callable, Literal, Mapping, Sequence
 
+from .naming import TitleMetadata
+
 MediaType = Literal["movie", "tv"]
 ProviderName = Literal["tmdb", "tvdb"]
 
@@ -33,6 +35,15 @@ _EPISODE_RE = re.compile(
     r"(?P<title>.+?)(?: \((?P<year>\d{4})\))? "
     r"(?P<code>S(?P<season>\d{2,})E(?P<episode>\d{2,}))"
     r"(?: (?:- )?(?P<episode_title>.+))?",
+    re.IGNORECASE,
+)
+_DATED_EPISODE_FIRST_RE = re.compile(
+    r"^S(?P<season>\d+)\s+E(?P<episode>\d+)"
+    r"\s*[：:]\s*(?P<episode_title>.+?)"
+    r"\s*[：:]\s*"
+    r"(?P<date>\d{1,4}\s*[/⧸⁄-]\s*\d{1,2}\s*[/⧸⁄-]\s*\d{1,4})"
+    r"\s*[：:]\s*(?P<title>.+?)"
+    r"(?:\s+\[[^\]]*\])?\s*$",
     re.IGNORECASE,
 )
 _MOVIE_YEAR_RE = re.compile(r"(?P<title>.+) \((?P<year>\d{4})\)")
@@ -326,8 +337,17 @@ def parse_cleaned_title(title: str, media_type: MediaType) -> LookupQuery:
 
     match = _EPISODE_RE.fullmatch(cleaned)
     if match is None:
-        raise LookupError(
-            f"{cleaned!r} has no supported SxxEyy episode identifier"
+        dated = _DATED_EPISODE_FIRST_RE.fullmatch(cleaned)
+        if dated is None:
+            raise LookupError(
+                f"{cleaned!r} has no supported SxxEyy episode identifier"
+            )
+        return LookupQuery(
+            media_type="tv",
+            title=dated.group("title").strip(),
+            season=int(dated.group("season")),
+            episode=int(dated.group("episode")),
+            episode_title=dated.group("episode_title").strip(),
         )
     season = int(match.group("season"))
     episode = int(match.group("episode"))
@@ -1090,8 +1110,16 @@ class LookupService:
         self._selections: dict[str, ProviderMatch] = {}
 
     def resolve_title(self, cleaned_title: str) -> str:
+        return self.resolve_name(cleaned_title).display_title
+
+    def resolve_name(self, cleaned_title: str) -> TitleMetadata:
         query = parse_cleaned_title(cleaned_title, self.media_type)
-        return self.resolve(query).display_title
+        result = self.resolve(query)
+        return TitleMetadata(
+            display_title=result.display_title,
+            provider=result.provider,
+            identifier=result.identifier,
+        )
 
     def resolve(self, query: LookupQuery) -> LookupResult:
         if query.media_type != self.media_type:

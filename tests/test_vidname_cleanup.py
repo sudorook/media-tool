@@ -122,9 +122,10 @@ class VidnameCleanupCliTests(unittest.TestCase):
             )
 
             self.assertEqual(result.returncode, 0, result.stderr)
+            movie = root / "SW"
             for source, destination in renames.items():
                 self.assertFalse((root / source).exists())
-                self.assertTrue((root / destination).exists())
+                self.assertTrue((movie / destination).exists())
 
             second = self.run_cleanup(
                 root,
@@ -159,7 +160,7 @@ class VidnameCleanupCliTests(unittest.TestCase):
             first = self.run_cleanup(root, "y", extra_path=bin_dir)
 
             self.assertEqual(first.returncode, 0, first.stderr)
-            destination = root / "Movie (2020) - 1080p 5.1ch.mkv"
+            destination = root / "Movie (2020)" / "Movie (2020) - 1080p 5.1ch.mkv"
             self.assertTrue(destination.exists())
             self.assertFalse(source.exists())
 
@@ -184,7 +185,7 @@ class VidnameCleanupCliTests(unittest.TestCase):
 
             accepted = self.run_cleanup(root, "y")
             self.assertEqual(accepted.returncode, 0, accepted.stderr)
-            destination = root / "Movie (2020).en.srt"
+            destination = root / "Movie (2020)" / "Movie (2020).en.srt"
             self.assertTrue(destination.exists())
             self.assertFalse(source.exists())
             self.assertEqual(
@@ -203,7 +204,7 @@ class VidnameCleanupCliTests(unittest.TestCase):
             second = self.run_cleanup(root, "y")
             self.assertEqual(second.returncode, 0, second.stderr)
             self.assertIn("Nothing to rename", second.stdout)
-            self.assertTrue((root / "Movie (2020).en.srt").exists())
+            self.assertTrue((root / "Movie (2020)" / "Movie (2020).en.srt").exists())
 
     def test_existing_destination_fails_before_prompt(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
