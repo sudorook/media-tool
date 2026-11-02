@@ -96,16 +96,6 @@ _RELEASE_NAME_RE = re.compile(
     r"(?:480p|576p|720p|1080p|2160p|bluray|blu-ray|brrip|web-dl|webrip|"
     r"x264|x265|h264|h265|hevc|repack|proper)"
 )
-_AD_PHRASES = (
-    re.compile(r"(?i)^advertise your product or brand here"),
-    re.compile(r"(?i)^downloaded from(?:\s+www\..*)?$"),
-    re.compile(r"(?i)^official yify movies site"),
-    re.compile(r"(?i)^please rate this subtitle"),
-    re.compile(r"(?i)^support us and become vip member"),
-    re.compile(r"(?i)^watching movies won['’]t make you rich"),
-    re.compile(r"(?i)^watch movies,"),
-    re.compile(r"(?i)^for best iptv"),
-)
 _CREDIT_PREFIX_RE = re.compile(
     r"(?ix)^(?:"
     r"subtitles?|subtitling|transcription|transcripts?|"
@@ -135,6 +125,59 @@ _ASS_FORMAT_RE = re.compile(r"^Format:\s*(.*)$", re.IGNORECASE)
 _SMI_SYNC_RE = re.compile(
     r"(<sync\b[^>]*>)(.*?)(?=<sync\b|</body>|\Z)",
     re.IGNORECASE | re.DOTALL,
+)
+
+
+@dataclass(frozen=True)
+class _CleanupRule:
+    """One direct or credit-continuation subtitle cleanup rule."""
+
+    pattern: re.Pattern[str]
+    direct: bool = True
+    continuation: bool = False
+    full_line: bool = False
+    max_length: int | None = None
+
+    def matches(self, plain: str, *, continuation: bool) -> bool:
+        if continuation:
+            if not self.continuation:
+                return False
+        elif not self.direct:
+            return False
+        if self.max_length is not None and len(plain) > self.max_length:
+            return False
+        if self.full_line:
+            return self.pattern.fullmatch(plain) is not None
+        return self.pattern.search(plain) is not None
+
+
+_CLEANUP_RULES = (
+    _CleanupRule(re.compile(r"(?i)^advertise your product or brand here")),
+    _CleanupRule(re.compile(r"(?i)^downloaded from(?:\s+www\..*)?$")),
+    _CleanupRule(re.compile(r"(?i)^official yify movies site")),
+    _CleanupRule(re.compile(r"(?i)^please rate this subtitle")),
+    _CleanupRule(re.compile(r"(?i)^support us and become vip member")),
+    _CleanupRule(re.compile(r"(?i)^watching movies won['’]t make you rich")),
+    _CleanupRule(re.compile(r"(?i)^watch movies,")),
+    _CleanupRule(re.compile(r"(?i)^for best iptv")),
+    _CleanupRule(_CREDIT_PREFIX_RE),
+    _CleanupRule(_EMAIL_RE, continuation=True),
+    _CleanupRule(_BRAND_RE),
+    _CleanupRule(_RELEASE_NAME_RE, continuation=True),
+    _CleanupRule(_URL_RE, max_length=120),
+    _CleanupRule(
+        re.compile(r"(?i)(?:https?://|www\.)\S+"),
+        direct=False,
+        continuation=True,
+        full_line=True,
+    ),
+    _CleanupRule(
+        re.compile(r"[A-Z][\w.'’-]*(?:[ ,]+[A-Z][\w.'’-]*)+"),
+        direct=False,
+        continuation=True,
+        full_line=True,
+        max_length=80,
+    ),
 )
 
 
@@ -970,22 +1013,8 @@ def _looks_like_credit_continuation(line: str) -> bool:
     plain = _plain_line(line)
     if not plain:
         return False
-    if _EMAIL_RE.search(plain):
-        return True
-    if _RELEASE_NAME_RE.search(plain):
-        return True
-    if re.fullmatch(
-        r"(?i)(?:https?://|www\.)\S+",
-        plain,
-    ):
-        return True
-    return (
-        len(plain) <= 80
-        and re.fullmatch(
-            r"[A-Z][\w.'’-]*(?:[ ,]+[A-Z][\w.'’-]*)+",
-            plain,
-        )
-        is not None
+    return any(
+        rule.matches(plain, continuation=True) for rule in _CLEANUP_RULES
     )
 
 
@@ -993,22 +1022,9 @@ def _is_ad_or_credit_line(line: str) -> bool:
     plain = _plain_line(line)
     if not plain:
         return False
-    if any(pattern.search(plain) for pattern in _AD_PHRASES):
-        return True
-    if _CREDIT_PREFIX_RE.search(plain):
-        return True
-    if _EMAIL_RE.search(plain):
-        return True
-    if _BRAND_RE.search(plain):
-        return True
-    if _RELEASE_NAME_RE.search(plain):
-        return True
-    if _URL_RE.search(plain) and (
-        len(plain) <= 120
-        or any(pattern.search(plain) for pattern in _AD_PHRASES)
-    ):
-        return True
-    return False
+    return any(
+        rule.matches(plain, continuation=False) for rule in _CLEANUP_RULES
+    )
 
 
 def _clean_text_lines(lines: Sequence[str]) -> list[str]:

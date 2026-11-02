@@ -663,6 +663,43 @@ Paris, Example Name
 """
         self.assertEqual(clean_subtitle_text(source, ".srt"), "")
 
+    def test_removes_each_direct_credit_category(self) -> None:
+        cases = {
+            "ad phrase": "Advertise your product or brand here",
+            "credit prefix": "Subtitles by Example Translator",
+            "email": "person@example.invalid",
+            "brand": "OpenSubtitles",
+            "release name": (
+                "Example.Ghost.Story.1987.1080p.BluRay.x264.FINAL.REPACK-RELGROUP"
+            ),
+            "short URL": "https://example.invalid/subtitles",
+        }
+        for category, line in cases.items():
+            with self.subTest(category=category):
+                source = (
+                    "1\n00:00:01,000 --> 00:00:02,000\n"
+                    f"{line}\n"
+                )
+                self.assertEqual(clean_subtitle_text(source, ".srt"), "")
+
+    def test_credit_continuation_url_is_removed(self) -> None:
+        source = """1
+00:00:01,000 --> 00:00:02,000
+Subtitles by Example Translator
+https://example.invalid/team
+"""
+        self.assertEqual(clean_subtitle_text(source, ".srt"), "")
+
+    def test_long_non_ad_url_is_preserved(self) -> None:
+        url = "https://example.invalid/" + "a" * 120
+        line = f"Dialogue about {url}"
+        source = f"""1
+00:00:01,000 --> 00:00:02,000
+{line}
+"""
+        cleaned = clean_subtitle_text(source, ".srt")
+        self.assertIn(line, cleaned)
+
     def test_ass_dialogue_events_are_cleaned(self) -> None:
         source = """[Script Info]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
