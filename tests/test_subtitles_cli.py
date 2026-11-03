@@ -170,6 +170,39 @@ output.write_bytes(b"remuxed media")
             self.assertIn("handler_name=Portuguese (BR)", command)
             self.assertNotIn("language=bre", command)
 
+    def test_shared_subtitle_directory_does_not_consume_other_episodes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = root / "Show.S01E01.mkv"
+            second = root / "Show.S01E02.mkv"
+            first.write_bytes(b"first video")
+            second.write_bytes(b"second video")
+            subs = root / "Subs"
+            subs.mkdir()
+            first_subtitle = subs / "Show.S01E01.en.srt"
+            second_subtitle = subs / "Show.S01E02.en.srt"
+            first_subtitle.write_text("first subtitle", encoding="utf-8")
+            second_subtitle.write_text("second subtitle", encoding="utf-8")
+            bin_dir, _ = self.make_fake_tools(root)
+            log = root / "ffmpeg.json"
+
+            result = self.run_cleanup(
+                root,
+                [first.name],
+                bin_dir=bin_dir,
+                log=log,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(first.read_bytes(), b"remuxed media")
+            self.assertEqual(second.read_bytes(), b"second video")
+            self.assertFalse(first_subtitle.exists())
+            self.assertTrue(second_subtitle.exists())
+            self.assertEqual(
+                second_subtitle.read_text(encoding="utf-8"),
+                "second subtitle",
+            )
+
     def test_success_removes_backup_by_default(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

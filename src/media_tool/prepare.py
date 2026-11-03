@@ -55,7 +55,9 @@ def _visible_files(directory: Path) -> tuple[Path, ...]:
             (
                 entry
                 for entry in directory.iterdir()
-                if entry.is_file() and not entry.name.startswith(".")
+                if entry.is_file()
+                and not entry.is_symlink()
+                and not entry.name.startswith(".")
             ),
             key=lambda path: path.name,
         )
@@ -77,7 +79,7 @@ def _visible_tree_files(directory: Path) -> tuple[Path, ...]:
             if name.startswith("."):
                 continue
             path = current_path / name
-            if path.is_file():
+            if path.is_file() and not path.is_symlink():
                 files.append(path)
     return tuple(
         sorted(

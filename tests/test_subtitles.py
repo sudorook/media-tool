@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import tempfile
 import unittest
@@ -218,6 +219,7 @@ class DiscoveryTests(unittest.TestCase):
             candidates, warnings = discover_subtitles(
                 video,
                 default_language=resolve_language("eng"),
+                strict_directories=False,
             )
 
             self.assertEqual(warnings, ())
@@ -250,14 +252,14 @@ class DiscoveryTests(unittest.TestCase):
             for name in names:
                 (subs / name).write_bytes(b"")
 
-            legacy, _ = discover_subtitles(
-                video,
-                default_language=resolve_language("eng"),
-            )
             strict, _ = discover_subtitles(
                 video,
                 default_language=resolve_language("eng"),
-                strict_directories=True,
+            )
+            legacy, _ = discover_subtitles(
+                video,
+                default_language=resolve_language("eng"),
+                strict_directories=False,
             )
 
             self.assertEqual(
@@ -268,6 +270,55 @@ class DiscoveryTests(unittest.TestCase):
                 [candidate.path.name for candidate in strict],
                 ["Show.S01E02.en.srt", "Show.S01E02.pt-BR.srt"],
             )
+
+    def test_safe_directory_matching_keeps_language_only_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Show.S01E01.mkv"
+            video.write_bytes(b"")
+            subs = root / "Subs"
+            subs.mkdir()
+            names = (
+                "Show.S01E01.en.srt",
+                "Show.S01E02.en.srt",
+                "ENG.srt",
+            )
+            for name in names:
+                (subs / name).write_bytes(b"")
+
+            candidates, _ = discover_subtitles(
+                video,
+                default_language=resolve_language("eng"),
+            )
+
+            self.assertEqual(
+                [candidate.path.name for candidate in candidates],
+                ["ENG.srt", "Show.S01E01.en.srt"],
+            )
+
+    def test_skips_symlinked_subtitles_and_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "library"
+            root.mkdir()
+            video = root / "Movie.mkv"
+            video.write_bytes(b"")
+            outside = parent / "outside"
+            outside.mkdir()
+            real_subtitle = outside / "Movie.en.srt"
+            real_subtitle.write_bytes(b"")
+            os.symlink(real_subtitle, root / "Movie.en.srt")
+            outside_subs = outside / "Subs"
+            outside_subs.mkdir()
+            (outside_subs / "ENG.srt").write_bytes(b"")
+            os.symlink(outside_subs, root / "Subs")
+
+            candidates, _ = discover_subtitles(
+                video,
+                default_language=resolve_language("eng"),
+            )
+
+            self.assertEqual(candidates, ())
 
     def test_unknown_language_uses_default_with_warning(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -281,6 +332,7 @@ class DiscoveryTests(unittest.TestCase):
             candidates, warnings = discover_subtitles(
                 video,
                 default_language=resolve_language("eng"),
+                strict_directories=False,
             )
 
             self.assertEqual(candidates[0].language.code, "en")
@@ -1050,6 +1102,68 @@ class ExecutionTests(unittest.TestCase):
             self.assertEqual(subtitle.read_text(encoding="utf-8"), "subtitle")
             self.assertTrue(subtitles.is_dir())
             self.assertFalse(any(root.glob("backup_*")))
+
+    def test_failed_restore_retains_backup(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            subtitle = root / "Movie.en.srt"
+            video.write_bytes(b"old video")
+            subtitle.write_text("subtitle", encoding="utf-8")
+            plan = make_plan(
+                root,
+                (make_source(subtitle),),
+                output=video,
+            )
+
+            def fake_run(
+                command: list[str],
+                **kwargs: object,
+            ) -> subprocess.CompletedProcess:
+                del kwargs
+                output = Path(command[-1].removeprefix("file:"))
+                output.write_bytes(b"new video")
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            original_rename = Path.rename
+
+            def fail_backup_restore(
+                source: Path,
+                destination: Path,
+            ) -> Path:
+                if source.parent.name.startswith("backup_"):
+                    raise OSError("injected restore failure")
+                return original_rename(source, destination)
+
+            with (
+                patch(
+                    "media_tool.subtitles.subprocess.run",
+                    side_effect=fake_run,
+                ),
+                patch(
+                    "media_tool.subtitles.os.replace",
+                    side_effect=OSError("replace failed"),
+                ),
+                patch.object(Path, "rename", new=fail_backup_restore),
+            ):
+                with self.assertRaises(SubtitleExecutionError) as raised:
+                    execute_embed_plan(plan)
+
+            error = raised.exception
+            self.assertIn("rollback errors", str(error))
+            self.assertIsNotNone(error.backup_dir)
+            assert error.backup_dir is not None
+            self.assertTrue(error.backup_dir.is_dir())
+            self.assertEqual(
+                (error.backup_dir / video.name).read_bytes(),
+                b"old video",
+            )
+            self.assertEqual(
+                (error.backup_dir / subtitle.name).read_text(encoding="utf-8"),
+                "subtitle",
+            )
+            self.assertFalse(video.exists())
+            self.assertFalse(subtitle.exists())
 
     def test_move_to_backup_rolls_back_partial_move(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

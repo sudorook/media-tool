@@ -389,10 +389,17 @@ def _prepare(
 
     for video in videos:
         debugging.LOGGER.debug("prepare: processing video %s", video)
-        if not _strip(video, False):
-            return rollback(f"metadata stage failed for {video}")
-        if not _embed_subtitles(video, subtitle_options):
-            return rollback(f"subtitle stage failed for {video}")
+        try:
+            if not _strip(video, False):
+                return rollback(f"metadata stage failed for {video}")
+            if not _embed_subtitles(video, subtitle_options):
+                return rollback(f"subtitle stage failed for {video}")
+        except Exception as error:
+            print(
+                f"error: prepare stage failed for {video}: {error}",
+                file=sys.stderr,
+            )
+            return rollback(f"unexpected stage failure for {video}: {error}")
 
     backup_dir = transaction.commit()
     if backup_dir is not None:

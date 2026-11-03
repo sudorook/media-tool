@@ -30,6 +30,7 @@ from .naming import (
     SUBTITLE_EXTENSIONS,
     LanguageTag,
     MediaProbeError,
+    parse_subtitle_metadata,
     resolve_language,
 )
 from .probe import MediaInfo, StreamInfo, probe_media
@@ -254,7 +255,7 @@ class EmbedOptions:
     force: bool = False
     no_default: bool = False
     default_language: str = "eng"
-    strict_directory_matches: bool = False
+    strict_directory_matches: bool = True
     keep_backup: bool = True
 
 
@@ -399,7 +400,7 @@ def _directory_entries(directory: Path) -> dict[str, Path]:
     return {
         entry.name.casefold(): entry
         for entry in directory.iterdir()
-        if entry.is_file()
+        if entry.is_file() and not entry.is_symlink()
     }
 
 
@@ -431,9 +432,13 @@ def discover_subtitles(
     video: str | Path,
     *,
     default_language: LanguageTag,
-    strict_directories: bool = False,
+    strict_directories: bool = True,
 ) -> tuple[tuple[SubtitleCandidate, ...], tuple[str, ...]]:
-    """Find external subtitles associated with ``video`` without recursion."""
+    """Find external subtitles associated with ``video`` without recursion.
+
+    In strict directory mode, subtitle directories only contribute files whose
+    names match the video base or contain no title text.
+    """
 
     video_path = Path(video)
     directory = video_path.parent
@@ -469,7 +474,11 @@ def discover_subtitles(
             candidates.append(candidate)
 
     for child in directory.iterdir():
-        if not child.is_dir() or child.name.casefold() not in _SUBTITLE_DIRECTORIES:
+        if (
+            child.is_symlink()
+            or not child.is_dir()
+            or child.name.casefold() not in _SUBTITLE_DIRECTORIES
+        ):
             continue
         child_entries = _directory_entries(child)
         for entry in child_entries.values():
@@ -479,8 +488,16 @@ def discover_subtitles(
             if strict_directories:
                 matched_base = _matched_video_base(entry.stem, bases)
                 if matched_base is None:
-                    continue
-                if entry.stem.casefold() == matched_base.casefold():
+                    metadata = parse_subtitle_metadata(entry.stem)
+                    if metadata.title or metadata.language is None:
+                        continue
+                    candidate = SubtitleCandidate(
+                        path=entry,
+                        index_path=_index_for_subtitle(entry, child_entries),
+                        language=metadata.language,
+                        flags=metadata.flags,
+                    )
+                elif entry.stem.casefold() == matched_base.casefold():
                     candidate = SubtitleCandidate(
                         path=entry,
                         index_path=_index_for_subtitle(entry, child_entries),
@@ -1293,6 +1310,14 @@ def _backup_paths(
     return tuple(paths.values())
 
 
+class _BackupMoveError(OSError):
+    """A backup move failed after some paths may have been moved."""
+
+    def __init__(self, message: str, completed: Sequence[Path]) -> None:
+        super().__init__(message)
+        self.completed = tuple(completed)
+
+
 def _move_to_backup(
     paths: Sequence[Path],
     video_dir: Path,
@@ -1309,16 +1334,9 @@ def _move_to_backup(
             destination.parent.mkdir(parents=True, exist_ok=True)
             source.rename(destination)
             completed.append(source)
-    except OSError:
-        for source in reversed(completed):
-            try:
-                relative = source.relative_to(video_dir)
-            except ValueError:
-                relative = Path(source.name)
-            destination = backup_dir / relative
-            if destination.exists():
-                destination.rename(source)
-        raise
+    except OSError as error:
+        _rollback_backup(completed, video_dir, backup_dir)
+        raise _BackupMoveError(str(error), completed) from error
     return tuple(completed)
 
 
@@ -1442,14 +1460,20 @@ def execute_embed_plan(plan: EmbedPlan) -> EmbedResult | None:
 
             backup_dir = _unique_backup_directory(plan.video.parent)
             completed_originals: tuple[Path, ...] = ()
+            backup_created = False
             try:
                 backup_dir.mkdir()
+                backup_created = True
                 originals = _backup_paths(plan.video, plan.sources)
-                completed_originals = _move_to_backup(
-                    originals,
-                    plan.video.parent,
-                    backup_dir,
-                )
+                try:
+                    completed_originals = _move_to_backup(
+                        originals,
+                        plan.video.parent,
+                        backup_dir,
+                    )
+                except _BackupMoveError as error:
+                    completed_originals = error.completed
+                    raise
                 os.replace(temporary_output, plan.output)
             except OSError as error:
                 rollback_errors = _rollback_backup(
@@ -1457,7 +1481,9 @@ def execute_embed_plan(plan: EmbedPlan) -> EmbedResult | None:
                     plan.video.parent,
                     backup_dir,
                 )
-                shutil.rmtree(backup_dir, ignore_errors=True)
+                backup_retained = bool(rollback_errors)
+                if backup_created and not backup_retained:
+                    shutil.rmtree(backup_dir, ignore_errors=True)
                 message = f"cannot install embedded output: {error}"
                 if rollback_errors:
                     message += "; rollback errors: " + "; ".join(
@@ -1465,8 +1491,10 @@ def execute_embed_plan(plan: EmbedPlan) -> EmbedResult | None:
                     )
                 raise SubtitleExecutionError(
                     message,
-                    completed=completed_originals,
-                    backup_dir=backup_dir,
+                    completed=(
+                        completed_originals if backup_retained else ()
+                    ),
+                    backup_dir=backup_dir if backup_retained else None,
                     command=command,
                 ) from error
 

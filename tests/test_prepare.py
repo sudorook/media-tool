@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import tempfile
 import unittest
@@ -89,6 +90,29 @@ class CurrentDirectoryTests(unittest.TestCase):
                 [path.name for path in target.videos],
                 ["Movie.2020.mkv", "Other.2020.mkv"],
             )
+
+    def test_recursive_tree_skips_symlinked_media(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "library"
+            root.mkdir()
+            outside = parent / "outside"
+            outside.mkdir()
+            real_video = outside / "Movie.mkv"
+            real_video.write_bytes(b"")
+            real_subtitle = outside / "Movie.en.srt"
+            real_subtitle.write_bytes(b"")
+            os.symlink(real_video, root / "Movie.mkv")
+            os.symlink(real_subtitle, root / "Movie.en.srt")
+            outside_subs = outside / "Subs"
+            outside_subs.mkdir()
+            (outside_subs / "ENG.srt").write_bytes(b"")
+            os.symlink(outside_subs, root / "Subs")
+
+            target = resolve_media_target(root)
+
+            self.assertEqual(target.videos, ())
+            self.assertEqual(target.sources, ())
 
     def test_recursive_tree_skips_extras_directories(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

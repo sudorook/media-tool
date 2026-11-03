@@ -1038,6 +1038,36 @@ class RollbackTests(PrepareHarness):
             self.assertFalse((root / "Show S01E01.mkv").exists())
             self.assertFalse(tuple(root.parent.glob("backup_*")))
 
+    def test_unexpected_stage_exception_rolls_back_previous_video(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "library"
+            root.mkdir()
+            originals = {
+                "Show S01E01.mkv": b"first original",
+                "Show S01E02.mkv": b"second original",
+            }
+            for name, data in originals.items():
+                (root / name).write_bytes(data)
+
+            def strip(video: Path, keep: bool) -> bool:
+                del keep
+                if "E02" in video.name:
+                    raise OSError("injected unexpected failure")
+                self.replace_bytes(video, b"modified first video")
+                return True
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "tv"],
+                strip=strip,
+            )
+
+            self.assertEqual(status, 1)
+            self.assertIn("injected unexpected failure", stderr)
+            self.assertIn("Rolled back completed prepare stages", stderr)
+            for name, data in originals.items():
+                self.assertEqual((root / name).read_bytes(), data)
+
     def test_mid_file_failure_after_directory_rename_restores_tree(self) -> None:
         service = FakeLookupService(
             {
