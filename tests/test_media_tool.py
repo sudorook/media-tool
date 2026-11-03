@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 
 from media_tool import (
+    EpisodeContext,
     InvalidFilenameError,
     LookupError,
     MediaProbeError,
@@ -266,7 +267,7 @@ class FilenameNormalizationTests(unittest.TestCase):
         normalized = normalize_filename_details(
             "S2026E09 Example Episode.mkv",
             is_tv=True,
-            default_title="Example Documentary",
+            episode_context=EpisodeContext(title="Example Documentary"),
         )
         assert normalized is not None
         self.assertEqual(normalized.name, "Example Documentary S2026E09 Example Episode.mkv")
@@ -274,7 +275,7 @@ class FilenameNormalizationTests(unittest.TestCase):
         titled = normalize_filename_details(
             "Example Documentary.S2026E09.Example Episode.mkv",
             is_tv=True,
-            default_title="Wrong Show",
+            episode_context=EpisodeContext(title="Wrong Show"),
         )
         assert titled is not None
         self.assertEqual(titled.name, "Example Documentary S2026E09 Example Episode.mkv")
@@ -367,8 +368,10 @@ class FilenameNormalizationTests(unittest.TestCase):
         normalized = normalize_filename_details(
             "Episode 01.mkv",
             is_tv=True,
-            default_title="Example Mystery (1969)",
-            default_season=3,
+            episode_context=EpisodeContext(
+                title="Example Mystery (1969)",
+                season=3,
+            ),
         )
         assert normalized is not None
         self.assertEqual(
@@ -379,7 +382,7 @@ class FilenameNormalizationTests(unittest.TestCase):
         bare = normalize_filename_details(
             "Example Anthology.01.mkv",
             is_tv=True,
-            default_season=3,
+            episode_context=EpisodeContext(season=3),
         )
         assert bare is not None
         self.assertEqual(bare.name, "Example Anthology S01E01.mkv")
@@ -387,7 +390,7 @@ class FilenameNormalizationTests(unittest.TestCase):
         part = normalize_filename_details(
             "Example Explorer (1982) Part 1.mkv",
             is_tv=True,
-            default_season=3,
+            episode_context=EpisodeContext(season=3),
         )
         assert part is not None
         self.assertEqual(part.name, "Example Explorer (1982) S01E01.mkv")
@@ -1005,8 +1008,10 @@ class RenamePlanTests(unittest.TestCase):
                 is_tv=True,
                 sources=(video, english, portuguese),
                 title_lookup=lookup,
-                title_fallback=lambda _: "Example Mystery (1969)",
-                season_fallback=lambda _: 3,
+                context_fallback=lambda _: EpisodeContext(
+                    title="Example Mystery (1969)",
+                    season=3,
+                ),
             )
 
             self.assertFalse(plan.errors)

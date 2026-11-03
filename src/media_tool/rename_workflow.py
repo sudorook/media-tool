@@ -169,13 +169,8 @@ def build_organization_plan(
             is_tv=arguments.media_type in {"tv", "tvshow"},
             title_lookup=title_lookup,
             lookup_reporter=lookup_reporter_callback,
-            title_fallback=(
-                organizer.default_title
-                if isinstance(organizer, TvshowOrganizer)
-                else None
-            ),
-            season_fallback=(
-                organizer.default_season
+            context_fallback=(
+                organizer.episode_context
                 if isinstance(organizer, TvshowOrganizer)
                 else None
             ),

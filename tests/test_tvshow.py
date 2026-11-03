@@ -72,7 +72,7 @@ class DestinationTests(unittest.TestCase):
                 sources=(source,),
                 destination_builder=organizer.destination,
                 title_lookup=lookup,
-                title_fallback=organizer.default_title,
+                context_fallback=organizer.episode_context,
             )
 
             self.assertFalse(plan.errors, plan.errors)
@@ -113,7 +113,7 @@ class DestinationTests(unittest.TestCase):
                 sources=sources,
                 destination_builder=organizer.destination,
                 title_lookup=lookup,
-                title_fallback=organizer.default_title,
+                context_fallback=organizer.episode_context,
             )
 
             self.assertFalse(plan.errors, plan.errors)
@@ -159,7 +159,7 @@ class DestinationTests(unittest.TestCase):
                 sources=(source,),
                 destination_builder=organizer.destination,
                 title_lookup=lookup,
-                title_fallback=organizer.default_title,
+                context_fallback=organizer.episode_context,
             )
 
             self.assertFalse(plan.errors, plan.errors)
@@ -196,7 +196,7 @@ class DestinationTests(unittest.TestCase):
                 sources=(source,),
                 destination_builder=organizer.destination,
                 title_lookup=lookup,
-                title_fallback=organizer.default_title,
+                context_fallback=organizer.episode_context,
             )
 
             self.assertFalse(plan.errors, plan.errors)
@@ -402,7 +402,7 @@ class DestinationTests(unittest.TestCase):
                 is_tv=True,
                 sources=(source,),
                 destination_builder=organizer.destination,
-                title_fallback=organizer.default_title,
+                context_fallback=organizer.episode_context,
             )
 
             self.assertFalse(plan.errors)
@@ -448,8 +448,7 @@ class DestinationTests(unittest.TestCase):
                 sources=sources,
                 destination_builder=organizer.destination,
                 title_lookup=lookup,
-                title_fallback=organizer.default_title,
-                season_fallback=organizer.default_season,
+                context_fallback=organizer.episode_context,
             )
 
             self.assertFalse(plan.errors, plan.errors)
@@ -499,7 +498,7 @@ class DestinationTests(unittest.TestCase):
             video.write_bytes(b"video")
             organizer = TvshowOrganizer(root)
 
-            self.assertIsNone(organizer.default_season(video))
+            self.assertIsNone(organizer.episode_context(video).season)
 
     def test_rejects_titles_without_episode_identity(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

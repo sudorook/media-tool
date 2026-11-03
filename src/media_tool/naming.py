@@ -255,6 +255,14 @@ class TitleMetadata:
 
 
 @dataclass(frozen=True)
+class EpisodeContext:
+    """Fallback episode context inherited from a source path."""
+
+    title: str | None = None
+    season: int | None = None
+
+
+@dataclass(frozen=True)
 class NormalizedFilename:
     """A normalized filename and optional provider metadata."""
 
@@ -1013,13 +1021,13 @@ def normalize_filename_details(
     *,
     version_label: str | None = None,
     is_tv: bool = False,
-    default_title: str | None = None,
-    default_season: int | None = None,
+    episode_context: EpisodeContext | None = None,
     title_lookup: Callable[[str], str | TitleMetadata] | None = None,
     lookup_reporter: Callable[[str, str], None] | None = None,
 ) -> NormalizedFilename | None:
     """Return a normalized filename and any provider metadata."""
 
+    context = episode_context or EpisodeContext()
     kind = classify_media(filename)
     if kind is None:
         return None
@@ -1056,14 +1064,14 @@ def normalize_filename_details(
         title = cleanup_title(
             metadata.title,
             is_tv=is_tv,
-            default_season=default_season,
+            default_season=context.season,
         )
         if not title:
             raise InvalidFilenameError(
                 f"{filename!r} has no usable title after cleanup"
             )
-        if is_tv and default_title is not None:
-            fallback_title = cleanup_title(default_title, is_tv=True)
+        if is_tv and context.title is not None:
+            fallback_title = cleanup_title(context.title, is_tv=True)
             if fallback_title and _EPISODE_PREFIX_RE.match(title):
                 title = f"{fallback_title} {title}"
         if title_lookup is not None:
@@ -1185,8 +1193,7 @@ def build_rename_plan(
     is_tv: bool = False,
     title_lookup: Callable[[str], str | TitleMetadata] | None = None,
     lookup_reporter: Callable[[str, str], None] | None = None,
-    title_fallback: Callable[[Path], str | None] | None = None,
-    season_fallback: Callable[[Path], int | None] | None = None,
+    context_fallback: Callable[[Path], EpisodeContext] | None = None,
     sources: Iterable[Path] | None = None,
     destination_builder: (
         Callable[[Path, str, TitleMetadata | None], Path | PlannedDestination]
@@ -1224,12 +1231,9 @@ def build_rename_plan(
                 source.name,
                 version_label=version_label,
                 is_tv=is_tv,
-                default_title=(
-                    title_fallback(source) if title_fallback is not None else None
-                ),
-                default_season=(
-                    season_fallback(source)
-                    if season_fallback is not None
+                episode_context=(
+                    context_fallback(source)
+                    if context_fallback is not None
                     else None
                 ),
                 title_lookup=title_lookup,
@@ -1280,14 +1284,9 @@ def build_rename_plan(
                         source.name,
                         version_label=version_label,
                         is_tv=is_tv,
-                        default_title=(
-                            title_fallback(source)
-                            if title_fallback is not None
-                            else None
-                        ),
-                        default_season=(
-                            season_fallback(source)
-                            if season_fallback is not None
+                        episode_context=(
+                            context_fallback(source)
+                            if context_fallback is not None
                             else None
                         ),
                         title_lookup=title_lookup,
