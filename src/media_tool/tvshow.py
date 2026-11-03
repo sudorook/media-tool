@@ -23,6 +23,7 @@ from .organization import (
     iter_organizable_videos,
     organization_folder,
     organization_title,
+    season_directory_number,
     strip_provider_tags,
     title_matches_directory,
 )
@@ -32,19 +33,36 @@ from .organization import (
 class TvshowOrganizer(FolderOrganizer):
     """Build and execute sorted TV-show destinations for one target root."""
 
+    def _season_parent(self, source: Path) -> Path | None:
+        current = source.parent
+        while True:
+            if is_season_directory(current.name):
+                return current
+            if current == self.root or current == current.parent:
+                return None
+            current = current.parent
+
     def default_title(self, source: Path) -> str | None:
         """Inherit a show title from the target root or season parent."""
 
-        parent = source.parent
-        if is_season_directory(parent.name):
-            title_source = parent.parent
-        elif parent == self.root:
-            title_source = parent
+        season_parent = self._season_parent(source)
+        if season_parent is not None:
+            title_source = season_parent.parent
+        elif source.parent == self.root:
+            title_source = source.parent
         else:
             return None
         title = strip_provider_tags(title_source.name)
         title = " ".join(title.split()).strip(" .")
         return title or None
+
+    def default_season(self, source: Path) -> int | None:
+        """Return the season number of the nearest recognized season parent."""
+
+        season_parent = self._season_parent(source)
+        if season_parent is None:
+            return None
+        return season_directory_number(season_parent.name)
 
     def analyze(
         self,
@@ -57,11 +75,13 @@ class TvshowOrganizer(FolderOrganizer):
         root_identities: set[tuple[str, int | None]] = set()
         for source in iter_organizable_videos(sources):
             default_title = self.default_title(source)
+            default_season = self.default_season(source)
             try:
                 offline = normalize_filename_details(
                     source.name,
                     is_tv=True,
                     default_title=default_title,
+                    default_season=default_season,
                 )
                 if offline is None:
                     continue
@@ -82,6 +102,7 @@ class TvshowOrganizer(FolderOrganizer):
                         source.name,
                         is_tv=True,
                         default_title=default_title,
+                        default_season=default_season,
                         title_lookup=title_lookup,
                         lookup_reporter=lookup_reporter,
                     )

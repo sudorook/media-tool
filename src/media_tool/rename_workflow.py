@@ -174,6 +174,11 @@ def build_organization_plan(
                 if isinstance(organizer, TvshowOrganizer)
                 else None
             ),
+            season_fallback=(
+                organizer.default_season
+                if isinstance(organizer, TvshowOrganizer)
+                else None
+            ),
             sources=target.sources,
             destination_builder=(
                 organizer.destination if organizer is not None else None

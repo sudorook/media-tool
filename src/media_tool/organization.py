@@ -34,7 +34,11 @@ _PROVIDER_TAG_RE = re.compile(
 )
 _YEAR_RE = re.compile(r"^(?P<title>.+?)(?: \((?P<year>\d{4})\))?$")
 _SEASON_DIRECTORY_RE = re.compile(
-    r"(?:season[ ._-]*\d+|s[ ._-]*\d{1,4}|specials)",
+    r"(?:"
+    r"season[ ._-]*(?P<season>\d+)"
+    r"|s[ ._-]*(?P<short_season>\d{1,4})"
+    r"|(?P<specials>specials)"
+    r")",
     re.IGNORECASE,
 )
 
@@ -166,6 +170,16 @@ def title_matches_directory(
 
 def is_season_directory(name: str) -> bool:
     return _SEASON_DIRECTORY_RE.fullmatch(name) is not None
+
+
+def season_directory_number(name: str) -> int | None:
+    match = _SEASON_DIRECTORY_RE.fullmatch(name)
+    if match is None:
+        return None
+    if match.group("specials") is not None:
+        return 0
+    season = match.group("season") or match.group("short_season")
+    return int(season) if season is not None else None
 
 
 @dataclass

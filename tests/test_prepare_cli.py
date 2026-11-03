@@ -486,6 +486,79 @@ class SubtitleFlowTests(PrepareHarness):
                     [f"Show S01E{episode}.en.srt"],
                 )
 
+    def test_tvshow_generic_episode_directories_use_season_context(self) -> None:
+        service = FakeLookupService(
+            provider="tmdb",
+            identifier="123",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / (
+                "Example.Mystery.1969."
+                "(TV Series - Horror - S. 03).720p.BRRip.x264-RELGROUP"
+            )
+            season = root / "season 3"
+            for episode in ("01", "02"):
+                episode_dir = season / f"Episode {episode}"
+                episode_dir.mkdir(parents=True)
+                (episode_dir / f"Episode {episode}.mkv").write_bytes(b"video")
+                (episode_dir / f"{episode} ENG.srt").write_bytes(b"subtitle")
+                (episode_dir / f"{episode} POR.srt").write_bytes(b"subtitle")
+            plans: list[EmbedPlan] = []
+
+            def execute(plan: EmbedPlan) -> SimpleNamespace:
+                plans.append(plan)
+                return SimpleNamespace(
+                    output=plan.output,
+                    backup_dir=plan.video.parent / "backup",
+                )
+
+            with patch(
+                "media_tool.subtitles.probe_media",
+                side_effect=self._probe,
+            ), patch(
+                "media_tool.prepare_cli.execute_embed_plan",
+                side_effect=execute,
+            ):
+                status, _, stderr = self.run_cli(
+                    parent,
+                    [
+                        "--type",
+                        "tvshow",
+                        "--lookup",
+                        "--provider",
+                        "tmdb",
+                        str(root),
+                    ],
+                    cwd=parent,
+                    service=service,
+                    actual_embed=True,
+                )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(
+                service.calls,
+                [
+                    "Example Mystery (1969) S03E01",
+                    "Example Mystery (1969) S03E02",
+                ],
+            )
+            canonical = parent / "Example Mystery (1969) [tmdbid=123]"
+            self.assertEqual(len(plans), 2)
+            for plan in plans:
+                episode = plan.video.name.split("E", 1)[1].split(".", 1)[0]
+                self.assertEqual(
+                    plan.video.parent,
+                    canonical / "Season 3",
+                )
+                self.assertEqual(
+                    [source.path.name for source in plan.sources],
+                    [
+                        f"Example Mystery (1969) S03E{episode}.en.srt",
+                        f"Example Mystery (1969) S03E{episode}.pt.srt",
+                    ],
+                )
+
     def test_tvshow_moves_language_only_subtitle_directories(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -415,6 +415,92 @@ class DestinationTests(unittest.TestCase):
                 / "Example Documentary S2026E09 Example Episode.mkv",
             )
 
+    def test_generic_episode_directories_inherit_show_and_season(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / (
+                "Example.Mystery.1969."
+                "(TV Series - Horror - S. 03).720p.BRRip.x264-RELGROUP"
+            )
+            season = root / "season 3"
+            sources: list[Path] = []
+            for episode in (1, 2):
+                episode_dir = season / f"Episode {episode:02d}"
+                episode_dir.mkdir(parents=True)
+                video = episode_dir / f"Episode {episode:02d}.mkv"
+                video.write_bytes(b"video")
+                english = episode_dir / f"{episode:02d} ENG.srt"
+                portuguese = episode_dir / f"{episode:02d} POR.srt"
+                english.write_bytes(b"subtitle")
+                portuguese.write_bytes(b"subtitle")
+                sources.extend((video, english, portuguese))
+            organizer = TvshowOrganizer(root)
+            queries: list[str] = []
+
+            def lookup(title: str) -> TitleMetadata:
+                queries.append(title)
+                return TitleMetadata(title, "tmdb", "123")
+
+            organizer.analyze(sources, title_lookup=lookup)
+            plan = build_rename_plan(
+                root,
+                is_tv=True,
+                sources=sources,
+                destination_builder=organizer.destination,
+                title_lookup=lookup,
+                title_fallback=organizer.default_title,
+                season_fallback=organizer.default_season,
+            )
+
+            self.assertFalse(plan.errors, plan.errors)
+            self.assertEqual(
+                set(queries),
+                {
+                    "Example Mystery (1969) S03E01",
+                    "Example Mystery (1969) S03E02",
+                },
+            )
+            canonical = parent / "Example Mystery (1969) [tmdbid=123]"
+            destinations = {
+                operation.source: operation.destination
+                for operation in plan.operations
+            }
+            self.assertEqual(len(destinations), 6)
+            for episode in (1, 2):
+                episode_dir = season / f"Episode {episode:02d}"
+                episode_name = f"Example Mystery (1969) S03E{episode:02d}"
+                expected = {
+                    episode_dir / f"Episode {episode:02d}.mkv": (
+                        f"{episode_name}.mkv"
+                    ),
+                    episode_dir / f"{episode:02d} ENG.srt": (
+                        f"{episode_name}.en.srt"
+                    ),
+                    episode_dir / f"{episode:02d} POR.srt": (
+                        f"{episode_name}.pt.srt"
+                    ),
+                }
+                for source, filename in expected.items():
+                    self.assertEqual(
+                        destinations[source],
+                        canonical / "Season 3" / filename,
+                    )
+
+    def test_release_root_season_hint_is_not_inferred(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / (
+                "Example.Mystery.1969."
+                "(TV Series - Horror - S. 03).720p.BRRip.x264-RELGROUP"
+            )
+            episode = root / "Episode 01"
+            episode.mkdir(parents=True)
+            video = episode / "Episode 01.mkv"
+            video.write_bytes(b"video")
+            organizer = TvshowOrganizer(root)
+
+            self.assertIsNone(organizer.default_season(video))
+
     def test_rejects_titles_without_episode_identity(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             organizer = TvshowOrganizer(Path(directory))

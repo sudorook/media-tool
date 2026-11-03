@@ -796,7 +796,12 @@ def _prepare_youtube_title(value: str) -> str:
     return base
 
 
-def cleanup_title(value: str, *, is_tv: bool = False) -> str:
+def cleanup_title(
+    value: str,
+    *,
+    is_tv: bool = False,
+    default_season: int | None = None,
+) -> str:
     """Normalize release metadata while preserving legitimate title text."""
 
     value = _prepare_youtube_title(value)
@@ -852,6 +857,7 @@ def cleanup_title(value: str, *, is_tv: bool = False) -> str:
     kept = tokens[: _release_cut(tokens, anchor_end)]
     dropped = _drop_leading_release_groups(kept)
     seasonless_episode_index: int | None = None
+    seasonless_season = 1
     if is_tv and episode_index is None:
         for candidate_index in range(len(kept) - 1, -1, -1):
             if candidate_index in dropped:
@@ -875,11 +881,15 @@ def cleanup_title(value: str, *, is_tv: bool = False) -> str:
                 )
             ):
                 seasonless_episode_index = candidate_index
-                if (
-                    candidate_index > 0
-                    and _token_key(kept[candidate_index - 1].text) == "part"
-                ):
-                    dropped.add(candidate_index - 1)
+                if candidate_index > 0:
+                    marker = _token_key(kept[candidate_index - 1].text)
+                    if marker in {"part", "episode", "ep"}:
+                        dropped.add(candidate_index - 1)
+                        if (
+                            marker in {"episode", "ep"}
+                            and default_season is not None
+                        ):
+                            seasonless_season = default_season
             break
     rendered: list[tuple[int, str]] = []
 
@@ -904,7 +914,7 @@ def cleanup_title(value: str, *, is_tv: bool = False) -> str:
         elif (episode := _parse_episode(token.text)) is not None:
             text = f"S{episode[0]:02d}E{episode[1]:02d}"
         elif index == seasonless_episode_index:
-            text = f"S01E{int(token.text):02d}"
+            text = f"S{seasonless_season:02d}E{int(token.text):02d}"
         else:
             text = token.text
         rendered.append((index, text))
@@ -1004,6 +1014,7 @@ def normalize_filename_details(
     version_label: str | None = None,
     is_tv: bool = False,
     default_title: str | None = None,
+    default_season: int | None = None,
     title_lookup: Callable[[str], str | TitleMetadata] | None = None,
     lookup_reporter: Callable[[str, str], None] | None = None,
 ) -> NormalizedFilename | None:
@@ -1042,7 +1053,11 @@ def normalize_filename_details(
 
     lookup_metadata: TitleMetadata | None = None
     if metadata.title:
-        title = cleanup_title(metadata.title, is_tv=is_tv)
+        title = cleanup_title(
+            metadata.title,
+            is_tv=is_tv,
+            default_season=default_season,
+        )
         if not title:
             raise InvalidFilenameError(
                 f"{filename!r} has no usable title after cleanup"
@@ -1125,7 +1140,9 @@ def _language_only_subtitle_companions(
         ):
             continue
         metadata = parse_subtitle_metadata(source.stem)
-        if metadata.title or metadata.language is None:
+        if metadata.language is None:
+            continue
+        if metadata.title and not _is_numeric_title(metadata.title):
             continue
         parent = source.parent
         video_directory = (
@@ -1141,11 +1158,19 @@ def _language_only_subtitle_companions(
         if normalized_video is None:
             ambiguous.add(source)
             continue
-        normalized_companion = normalize_filename_details(source.name)
-        if normalized_companion is None:
-            continue
-        companion_stem = Path(normalized_companion.name).stem
         video_stem = Path(normalized_video.name).stem
+        if metadata.title:
+            episode = next(
+                (
+                    parsed
+                    for token in _tokenize(video_stem)
+                    if (parsed := _parse_episode(token.text)) is not None
+                ),
+                None,
+            )
+            if episode is None or int(metadata.title) != episode[1]:
+                continue
+        companion_stem = ".".join((metadata.language.code, *metadata.flags))
         companions[source] = NormalizedFilename(
             name=f"{video_stem}.{companion_stem}{source.suffix}",
             metadata=normalized_video.metadata,
@@ -1161,6 +1186,7 @@ def build_rename_plan(
     title_lookup: Callable[[str], str | TitleMetadata] | None = None,
     lookup_reporter: Callable[[str, str], None] | None = None,
     title_fallback: Callable[[Path], str | None] | None = None,
+    season_fallback: Callable[[Path], int | None] | None = None,
     sources: Iterable[Path] | None = None,
     destination_builder: (
         Callable[[Path, str, TitleMetadata | None], Path | PlannedDestination]
@@ -1201,6 +1227,11 @@ def build_rename_plan(
                 default_title=(
                     title_fallback(source) if title_fallback is not None else None
                 ),
+                default_season=(
+                    season_fallback(source)
+                    if season_fallback is not None
+                    else None
+                ),
                 title_lookup=title_lookup,
                 lookup_reporter=lookup_reporter,
             )
@@ -1229,27 +1260,6 @@ def build_rename_plan(
             continue
 
         try:
-            normalized = normalized_videos.get(source)
-            if normalized is None:
-                version_label = (
-                    labeler(source)
-                    if kind is MediaKind.VIDEO and labeler is not None
-                    else None
-                )
-                normalized = normalize_filename_details(
-                    source.name,
-                    version_label=version_label,
-                    is_tv=is_tv,
-                    default_title=(
-                        title_fallback(source)
-                        if title_fallback is not None
-                        else None
-                    ),
-                    title_lookup=title_lookup,
-                    lookup_reporter=lookup_reporter,
-                )
-                if normalized is None:
-                    continue
             override = companion_overrides.get(source)
             if override is not None:
                 normalized = override
@@ -1258,6 +1268,33 @@ def build_rename_plan(
                     f"{source.name!r} has no unique sibling video for a "
                     "language-only subtitle"
                 )
+            else:
+                normalized = normalized_videos.get(source)
+                if normalized is None:
+                    version_label = (
+                        labeler(source)
+                        if kind is MediaKind.VIDEO and labeler is not None
+                        else None
+                    )
+                    normalized = normalize_filename_details(
+                        source.name,
+                        version_label=version_label,
+                        is_tv=is_tv,
+                        default_title=(
+                            title_fallback(source)
+                            if title_fallback is not None
+                            else None
+                        ),
+                        default_season=(
+                            season_fallback(source)
+                            if season_fallback is not None
+                            else None
+                        ),
+                        title_lookup=title_lookup,
+                        lookup_reporter=lookup_reporter,
+                    )
+                    if normalized is None:
+                        continue
             planned = (
                 destination_builder(
                     source,

@@ -352,6 +352,46 @@ class FilenameNormalizationTests(unittest.TestCase):
             is_tv=True,
         )
 
+    def test_tv_generic_episode_markers_use_context(self) -> None:
+        self.assert_normalizes(
+            "Episode 01.mkv",
+            "S01E01.mkv",
+            is_tv=True,
+        )
+        self.assert_normalizes(
+            "Ep 02.mkv",
+            "S01E02.mkv",
+            is_tv=True,
+        )
+
+        normalized = normalize_filename_details(
+            "Episode 01.mkv",
+            is_tv=True,
+            default_title="Example Mystery (1969)",
+            default_season=3,
+        )
+        assert normalized is not None
+        self.assertEqual(
+            normalized.name,
+            "Example Mystery (1969) S03E01.mkv",
+        )
+
+        bare = normalize_filename_details(
+            "Example Anthology.01.mkv",
+            is_tv=True,
+            default_season=3,
+        )
+        assert bare is not None
+        self.assertEqual(bare.name, "Example Anthology S01E01.mkv")
+
+        part = normalize_filename_details(
+            "Example Explorer (1982) Part 1.mkv",
+            is_tv=True,
+            default_season=3,
+        )
+        assert part is not None
+        self.assertEqual(part.name, "Example Explorer (1982) S01E01.mkv")
+
     def test_decimal_episode_numbers_are_preserved(self) -> None:
         self.assert_normalizes("Show.Ep.1.5.1080p.mkv", "Show Ep 1.5.mkv")
         self.assert_normalizes(
@@ -944,6 +984,43 @@ class RenamePlanTests(unittest.TestCase):
                     "Show (2020) S01E01 - Pilot.mkv",
                     "Show (2020) S01E01 - Pilot.en.srt",
                 ],
+            )
+
+    def test_numeric_subtitle_prefixes_follow_unique_episode(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Episode 01.mkv"
+            english = root / "01 ENG.srt"
+            portuguese = root / "01 POR.srt"
+            for source in (video, english, portuguese):
+                source.write_bytes(b"")
+            calls: list[str] = []
+
+            def lookup(title: str) -> str:
+                calls.append(title)
+                return "Example Mystery (1969) S03E01"
+
+            plan = build_rename_plan(
+                root,
+                is_tv=True,
+                sources=(video, english, portuguese),
+                title_lookup=lookup,
+                title_fallback=lambda _: "Example Mystery (1969)",
+                season_fallback=lambda _: 3,
+            )
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(calls, ["Example Mystery (1969) S03E01"])
+            self.assertEqual(
+                {
+                    operation.destination.name
+                    for operation in plan.operations
+                },
+                {
+                    "Example Mystery (1969) S03E01.mkv",
+                    "Example Mystery (1969) S03E01.en.srt",
+                    "Example Mystery (1969) S03E01.pt.srt",
+                },
             )
 
     def test_title_lookup_corrects_companions_consistently(self) -> None:
