@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -19,11 +20,16 @@ from .lookup import (
     create_lookup_service,
 )
 from .movie import MovieOrganizer
-from .naming import RenamePlan, TitleMetadata, build_rename_plan
+from .naming import (
+    EpisodeContext,
+    RenamePlan,
+    TitleMetadata,
+    build_rename_plan,
+)
 from .organization import FolderOrganizer
 from .prepare import MediaTarget
 from .probe import format_version_label, probe_media
-from .tvshow import TvshowOrganizer
+from .tvshow import TvshowOrganizer, episode_context_for_path
 
 
 def movie_version_label(path: Path) -> str:
@@ -142,6 +148,21 @@ def build_organization_plan(
         organizer = MovieOrganizer(target.root)
     elif arguments.media_type == "tvshow":
         organizer = TvshowOrganizer(target.root)
+    context_fallback = None
+    if isinstance(organizer, TvshowOrganizer):
+        context_fallback = organizer.episode_context
+    elif arguments.media_type == "tv":
+
+        def tv_context(source: Path) -> EpisodeContext:
+            if re.match(r"S\d+E\d+", source.name, re.IGNORECASE) is None:
+                return EpisodeContext()
+            return episode_context_for_path(
+                target.root,
+                source,
+                include_season=False,
+            )
+
+        context_fallback = tv_context
     title_lookup = None
     lookup_reporter_callback = None
     if arguments.lookup:
@@ -169,11 +190,7 @@ def build_organization_plan(
             is_tv=arguments.media_type in {"tv", "tvshow"},
             title_lookup=title_lookup,
             lookup_reporter=lookup_reporter_callback,
-            context_fallback=(
-                organizer.episode_context
-                if isinstance(organizer, TvshowOrganizer)
-                else None
-            ),
+            context_fallback=context_fallback,
             sources=target.sources,
             destination_builder=(
                 organizer.destination if organizer is not None else None

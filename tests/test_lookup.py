@@ -355,6 +355,104 @@ class TmdbTests(unittest.TestCase):
         )
         self.assertNotIn("first_air_date_year", search_queries[1])
 
+    def test_retries_movie_search_without_year_for_year_mismatch(self) -> None:
+        http = FakeHttp()
+        search_queries: list[dict[str, list[str]]] = []
+
+        def handler(url, headers):
+            path = urllib.parse.urlsplit(url).path
+            if path == "/3/search/movie":
+                parameters = urllib.parse.parse_qs(
+                    urllib.parse.urlsplit(url).query
+                )
+                search_queries.append(parameters)
+                if parameters.get("year") == ["1999"]:
+                    return {"results": []}
+                return {
+                    "results": [
+                        {
+                            "id": 1,
+                            "title": "Movie",
+                            "release_date": "2000-01-01",
+                        }
+                    ]
+                }
+            if path == "/3/movie/1":
+                return {
+                    "title": "Movie",
+                    "release_date": "2000-01-01",
+                }
+            raise AssertionError(path)
+
+        http.json_handler = handler
+        provider = TmdbProvider(api_key="secret", http=http)
+        service = LookupService(
+            "movie",
+            provider=provider,
+            provider_name="tmdb",
+        )
+        query = LookupQuery("movie", "Movie", year=1999)
+
+        result = service.resolve(query)
+
+        self.assertEqual(result.display_title, "Movie (2000)")
+        self.assertEqual(len(search_queries), 2)
+        self.assertEqual(search_queries[0].get("year"), ["1999"])
+        self.assertNotIn("year", search_queries[1])
+
+    def test_retries_nonmatching_filtered_search_without_year(self) -> None:
+        http = FakeHttp()
+        search_queries: list[dict[str, list[str]]] = []
+
+        def handler(url, headers):
+            path = urllib.parse.urlsplit(url).path
+            if path == "/3/search/movie":
+                parameters = urllib.parse.parse_qs(
+                    urllib.parse.urlsplit(url).query
+                )
+                search_queries.append(parameters)
+                if parameters.get("year") == ["1999"]:
+                    return {
+                        "results": [
+                            {
+                                "id": 2,
+                                "title": "Other Movie",
+                                "release_date": "1999-01-01",
+                            }
+                        ]
+                    }
+                return {
+                    "results": [
+                        {
+                            "id": 1,
+                            "title": "Movie",
+                            "release_date": "2000-01-01",
+                        }
+                    ]
+                }
+            if path == "/3/movie/1":
+                return {
+                    "title": "Movie",
+                    "release_date": "2000-01-01",
+                }
+            raise AssertionError(path)
+
+        http.json_handler = handler
+        provider = TmdbProvider(api_key="secret", http=http)
+        service = LookupService(
+            "movie",
+            provider=provider,
+            provider_name="tmdb",
+        )
+        query = LookupQuery("movie", "Movie", year=1999)
+
+        result = service.resolve(query)
+
+        self.assertEqual(result.display_title, "Movie (2000)")
+        self.assertEqual(len(search_queries), 2)
+        self.assertEqual(search_queries[0].get("year"), ["1999"])
+        self.assertNotIn("year", search_queries[1])
+
     def test_reports_missing_credentials_and_episode(self) -> None:
         provider = TmdbProvider(http=FakeHttp())
         with self.assertRaisesRegex(LookupError, "credentials"):
@@ -611,6 +709,117 @@ class ServiceTests(unittest.TestCase):
             service.resolve(LookupQuery("movie", "Movie", year=2000)),
             self.make_result(),
         )
+
+    def test_exact_provider_year_wins_over_adjacent_year(self) -> None:
+        matches = (
+            ProviderMatch("tmdb", "1", "Movie", 2020),
+            ProviderMatch("tmdb", "2", "Movie", 2021),
+        )
+        provider = FakeProvider(
+            "tmdb",
+            matches=matches,
+            result=LookupResult("tmdb", "1", "movie", "Movie", 2020),
+        )
+        service = LookupService(
+            "movie",
+            provider=provider,
+            provider_name="tmdb",
+        )
+
+        service.resolve(LookupQuery("movie", "Movie", year=2020))
+
+        self.assertEqual(provider.details_calls[0][0], matches[0])
+
+    def test_unique_adjacent_tmdb_year_is_automatic(self) -> None:
+        match = ProviderMatch("tmdb", "1", "Movie", 2021)
+        provider = FakeProvider(
+            "tmdb",
+            matches=(match,),
+            result=LookupResult("tmdb", "1", "movie", "Movie", 2021),
+        )
+        service = LookupService(
+            "movie",
+            provider=provider,
+            provider_name="tmdb",
+        )
+
+        result = service.resolve(LookupQuery("movie", "Movie", year=2020))
+
+        self.assertEqual(result.display_title, "Movie (2021)")
+        self.assertEqual(provider.details_calls[0][0], match)
+
+    def test_multiple_adjacent_tmdb_years_require_selector(self) -> None:
+        matches = (
+            ProviderMatch("tmdb", "1", "Movie", 2019),
+            ProviderMatch("tmdb", "2", "Movie", 2021),
+        )
+        provider = FakeProvider(
+            "tmdb",
+            matches=matches,
+            result=LookupResult("tmdb", "1", "movie", "Movie", 2019),
+        )
+        service = LookupService(
+            "movie",
+            provider=provider,
+            provider_name="tmdb",
+        )
+        query = LookupQuery("movie", "Movie", year=2020)
+
+        with self.assertRaisesRegex(LookupError, "ambiguous"):
+            service.resolve(query)
+
+        service.selector = lambda values: values[0]
+        self.assertEqual(service.resolve(query).display_title, "Movie (2019)")
+
+    def test_tmdb_year_leniency_requires_a_nearby_provider_year(self) -> None:
+        for match_year in (2018, None):
+            with self.subTest(match_year=match_year):
+                match = ProviderMatch("tmdb", "1", "Movie", match_year)
+                provider = FakeProvider(
+                    "tmdb",
+                    matches=(match,),
+                    result=LookupResult("tmdb", "1", "movie", "Movie", 2020),
+                )
+                service = LookupService(
+                    "movie",
+                    provider=provider,
+                    provider_name="tmdb",
+                )
+
+                with self.assertRaisesRegex(LookupError, "ambiguous"):
+                    service.resolve(LookupQuery("movie", "Movie", year=2020))
+
+    def test_tvdb_does_not_accept_adjacent_year_automatically(self) -> None:
+        provider = FakeProvider(
+            "tvdb",
+            matches=(ProviderMatch("tvdb", "1", "Show", 2021),),
+            result=LookupResult(
+                "tvdb",
+                "1",
+                "tv",
+                "Show",
+                2021,
+                season=1,
+                episode=1,
+                episode_title="Pilot",
+            ),
+        )
+        service = LookupService(
+            "tv",
+            provider=provider,
+            provider_name="tvdb",
+        )
+
+        with self.assertRaisesRegex(LookupError, "ambiguous"):
+            service.resolve(
+                LookupQuery(
+                    "tv",
+                    "Show",
+                    year=2020,
+                    season=1,
+                    episode=1,
+                )
+            )
 
     def test_series_search_and_selection_are_reused_for_episodes(self) -> None:
         matches = (

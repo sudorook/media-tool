@@ -402,56 +402,58 @@ class TmdbProvider(Provider):
 
     def search(self, query: LookupQuery) -> tuple[ProviderMatch, ...]:
         if query.media_type == "movie":
+            path = "/3/search/movie"
             parameters: dict[str, object] = {
                 "query": query.title,
                 "include_adult": "false",
             }
-            if query.year is not None:
-                parameters["year"] = query.year
-            payload = self._json("/3/search/movie", parameters)
+            year_parameter = "year"
             title_field = "title"
             date_field = "release_date"
         else:
+            path = "/3/search/tv"
             parameters = {"query": query.title, "include_adult": "false"}
-            if query.year is not None:
-                parameters["first_air_date_year"] = query.year
-            payload = self._json("/3/search/tv", parameters)
+            year_parameter = "first_air_date_year"
             title_field = "name"
             date_field = "first_air_date"
+        if query.year is not None:
+            parameters[year_parameter] = query.year
 
-        results = _require_list(
-            _require_object(payload, "TMDB search response").get("results"),
-            "TMDB search results",
-        )
-        if (
-            query.media_type == "tv"
-            and query.year is not None
-            and not results
-        ):
-            parameters.pop("first_air_date_year", None)
-            payload = self._json("/3/search/tv", parameters)
+        def search_matches(
+            search_parameters: Mapping[str, object],
+        ) -> tuple[ProviderMatch, ...]:
+            payload = self._json(path, search_parameters)
             results = _require_list(
                 _require_object(payload, "TMDB search response").get("results"),
                 "TMDB search results",
             )
-        matches: list[ProviderMatch] = []
-        for raw in results:
-            item = _require_object(raw, "TMDB search result")
-            identifier = _optional_int(item.get("id"), "TMDB result id")
-            if identifier is None:
-                continue
-            matches.append(
-                ProviderMatch(
-                    provider=self.name,
-                    identifier=str(identifier),
-                    title=_provider_title(
-                        item.get(title_field),
-                        "TMDB result title",
-                    ),
-                    year=_year(item.get(date_field), "TMDB result year"),
+            matches: list[ProviderMatch] = []
+            for raw in results:
+                item = _require_object(raw, "TMDB search result")
+                identifier = _optional_int(item.get("id"), "TMDB result id")
+                if identifier is None:
+                    continue
+                matches.append(
+                    ProviderMatch(
+                        provider=self.name,
+                        identifier=str(identifier),
+                        title=_provider_title(
+                            item.get(title_field),
+                            "TMDB result title",
+                        ),
+                        year=_year(item.get(date_field), "TMDB result year"),
+                    )
                 )
-            )
-        return tuple(matches)
+            return tuple(matches)
+
+        matches = search_matches(parameters)
+        wanted = _normalized_title(query.title)
+        if query.year is not None and not any(
+            _normalized_title(match.title) == wanted for match in matches
+        ):
+            parameters.pop(year_parameter, None)
+            matches = search_matches(parameters)
+        return matches
 
     def details(
         self,
@@ -1069,6 +1071,8 @@ def _select_match(
     query: LookupQuery,
     matches: Sequence[ProviderMatch],
     selector: Selector | None,
+    *,
+    year_tolerance: int = 0,
 ) -> ProviderMatch:
     if not matches:
         raise LookupError(f"no provider match for {query.title!r}")
@@ -1084,6 +1088,14 @@ def _select_match(
         ]
         if len(automatic) == 1:
             return automatic[0]
+        adjacent = [
+            match
+            for match in exact
+            if match.year is not None
+            and abs(match.year - query.year) <= year_tolerance
+        ]
+        if year_tolerance and len(adjacent) == 1:
+            return adjacent[0]
     elif len(exact) == 1:
         return exact[0]
 
@@ -1169,7 +1181,16 @@ class LookupService:
                 continue
             selected = self._selections.get(search_key)
             if selected is None:
-                selected = _select_match(query, matches, self.selector)
+                selected = _select_match(
+                    query,
+                    matches,
+                    self.selector,
+                    year_tolerance=(
+                        1
+                        if provider.name in {"tmdb", "tmdb-web"}
+                        else 0
+                    ),
+                )
                 self._selections[search_key] = selected
             try:
                 result = provider.details(selected, query)

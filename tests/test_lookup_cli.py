@@ -729,6 +729,62 @@ class TvshowTargetTests(CliHarness):
             self.assertFalse((season_root / "Example Documentary").exists())
 
 
+    def test_in_place_tv_inherits_title_for_episode_first_files(self) -> None:
+        service = FakeLookupService(
+            {
+                "Example Review Show S2026E34 Example Game 2": (
+                    "Example Review Show S2026E34 Example Game 2"
+                ),
+                "Example Review Show S2026E43 Example Game: Return": (
+                    "Example Review Show S2026E43 Example Game: Return"
+                ),
+            }
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "Example Review Show"
+            root.mkdir()
+            (root / "S2026E34 Example Game 2.mkv").write_bytes(b"first")
+            (root / "S2026E43 Example Game: Return.mkv").write_bytes(b"second")
+
+            status, _, stderr = self.run_cli(
+                parent,
+                ["--type", "tv", "--lookup", str(root)],
+                service=service,
+                cwd=parent,
+            )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(
+                service.calls,
+                [
+                    "Example Review Show S2026E34 Example Game 2",
+                    "Example Review Show S2026E43 Example Game: Return",
+                ],
+            )
+            self.assertEqual(
+                (
+                    root
+                    / "Example Review Show S2026E34 Example Game 2.mkv"
+                ).read_bytes(),
+                b"first",
+            )
+            self.assertEqual(
+                (
+                    root
+                    / "Example Review Show S2026E43 Example Game: Return.mkv"
+                ).read_bytes(),
+                b"second",
+            )
+            self.assertEqual(
+                sorted(path.name for path in root.iterdir()),
+                [
+                    "Example Review Show S2026E34 Example Game 2.mkv",
+                    "Example Review Show S2026E43 Example Game: Return.mkv",
+                ],
+            )
+
+
 class MovieFolderTests(CliHarness):
     def test_offline_movie_gets_a_folder(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

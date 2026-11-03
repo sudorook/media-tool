@@ -30,37 +30,49 @@ from .organization import (
 )
 
 
+def _season_parent(root: Path, source: Path) -> Path | None:
+    current = source.parent
+    while True:
+        if is_season_directory(current.name):
+            return current
+        if current == root or current == current.parent:
+            return None
+        current = current.parent
+
+
+def episode_context_for_path(
+    root: Path,
+    source: Path,
+    *,
+    include_season: bool = True,
+) -> EpisodeContext:
+    """Return inherited show title and optional season for a source path."""
+
+    season_parent = _season_parent(root, source)
+    season = (
+        season_directory_number(season_parent.name)
+        if include_season and season_parent is not None
+        else None
+    )
+    if season_parent is not None:
+        title_source = season_parent.parent
+    elif source.parent == root:
+        title_source = source.parent
+    else:
+        return EpisodeContext(season=season)
+    title = strip_provider_tags(title_source.name)
+    title = " ".join(title.split()).strip(" .")
+    return EpisodeContext(title=title or None, season=season)
+
+
 @dataclass
 class TvshowOrganizer(FolderOrganizer):
     """Build and execute sorted TV-show destinations for one target root."""
 
-    def _season_parent(self, source: Path) -> Path | None:
-        current = source.parent
-        while True:
-            if is_season_directory(current.name):
-                return current
-            if current == self.root or current == current.parent:
-                return None
-            current = current.parent
-
     def episode_context(self, source: Path) -> EpisodeContext:
         """Return inherited show title and season for a source path."""
 
-        season_parent = self._season_parent(source)
-        season = (
-            season_directory_number(season_parent.name)
-            if season_parent is not None
-            else None
-        )
-        if season_parent is not None:
-            title_source = season_parent.parent
-        elif source.parent == self.root:
-            title_source = source.parent
-        else:
-            return EpisodeContext(season=season)
-        title = strip_provider_tags(title_source.name)
-        title = " ".join(title.split()).strip(" .")
-        return EpisodeContext(title=title or None, season=season)
+        return episode_context_for_path(self.root, source)
 
     def analyze(
         self,
