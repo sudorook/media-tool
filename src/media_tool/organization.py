@@ -37,6 +37,7 @@ _SEASON_DIRECTORY_RE = re.compile(
     r"(?:"
     r"season[ ._-]*(?P<season>\d+)"
     r"|s[ ._-]*(?P<short_season>\d{1,4})"
+    r"|series[ ._-]*(?P<series_season>\d{1,4})"
     r"|(?P<specials>specials)"
     r")",
     re.IGNORECASE,
@@ -178,7 +179,11 @@ def season_directory_number(name: str) -> int | None:
         return None
     if match.group("specials") is not None:
         return 0
-    season = match.group("season") or match.group("short_season")
+    season = (
+        match.group("season")
+        or match.group("short_season")
+        or match.group("series_season")
+    )
     return int(season) if season is not None else None
 
 
