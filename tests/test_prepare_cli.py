@@ -23,7 +23,7 @@ from media_tool.prepare_cli import _embed_subtitles, _strip, main
 from media_tool.metadata import MetadataExecutionError
 from media_tool.naming import TitleMetadata
 from media_tool.probe import MediaInfo, StreamInfo
-from media_tool.subtitles import EmbedPlan, SubtitleSource
+from media_tool.subtitles import EmbedPlan, EmbedResult, SubtitleSource
 
 _DEFAULT = object()
 
@@ -67,7 +67,7 @@ class PrepareHarness(unittest.TestCase):
         create_error: Exception | None = None,
         answers: list[str] | None = None,
         strip: Callable[[Path, bool], bool] | None = None,
-        embed: Callable[[Path, object], bool] | None = None,
+        embed: Callable[[Path, object], bool | EmbedResult] | None = None,
         actual_embed: bool = False,
         labeler: Callable[[Path], str] | None = None,
     ) -> tuple[int, str, str]:
@@ -485,6 +485,44 @@ class SubtitleFlowTests(PrepareHarness):
                     [source.path.name for source in plan.sources],
                     [f"Show S01E{episode}.en.srt"],
                 )
+
+    def test_single_video_numeric_subtitle_follows_episode_rename(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Episode 01.mkv"
+            subtitle = root / "01 ENG.srt"
+            video.write_bytes(b"video")
+            subtitle.write_bytes(b"subtitle")
+            plans: list[EmbedPlan] = []
+
+            def execute(plan: EmbedPlan) -> SimpleNamespace:
+                plans.append(plan)
+                return SimpleNamespace(
+                    output=plan.output,
+                    backup_dir=plan.video.parent / "backup",
+                )
+
+            with patch(
+                "media_tool.subtitles.probe_media",
+                side_effect=self._probe,
+            ), patch(
+                "media_tool.prepare_cli.execute_embed_plan",
+                side_effect=execute,
+            ):
+                status, _, stderr = self.run_cli(
+                    root,
+                    ["--type", "tv", video.name],
+                    actual_embed=True,
+                )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual((root / "S01E01.mkv").read_bytes(), b"video")
+            self.assertFalse(subtitle.exists())
+            self.assertEqual(len(plans), 1)
+            self.assertEqual(
+                [source.path.name for source in plans[0].sources],
+                ["S01E01.en.srt"],
+            )
 
     def test_tvshow_generic_episode_directories_use_season_context(self) -> None:
         service = FakeLookupService(
@@ -1038,6 +1076,37 @@ class RollbackTests(PrepareHarness):
             self.assertFalse((root / "Show S01E01.mkv").exists())
             self.assertFalse(tuple(root.parent.glob("backup_*")))
 
+    def test_canonicalized_season_target_uses_stable_backup_anchor(self) -> None:
+        service = FakeLookupService(
+            {"Show S01E01": "Show (2020) S01E01"},
+            provider="tvdb",
+            identifier="42",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            season = parent / "Show" / "S01"
+            season.mkdir(parents=True)
+            video = season / "Show.S01E01.mkv"
+            video.write_bytes(b"original")
+
+            status, _, stderr = self.run_cli(
+                parent,
+                ["--type", "tvshow", "--lookup", "--keep", str(season)],
+                cwd=parent,
+                service=service,
+            )
+
+            self.assertEqual(status, 0, stderr)
+            canonical = parent / "Show (2020) [tvdbid=42]"
+            prepared = (
+                canonical / "Season 1" / "Show (2020) S01E01.mkv"
+            )
+            self.assertEqual(prepared.read_bytes(), b"original")
+            self.assertFalse((parent / "Show").exists())
+            backups = tuple(canonical.glob("backup_*"))
+            self.assertEqual(len(backups), 1)
+            self.assertTrue((backups[0] / video.name).is_file())
+
     def test_unexpected_stage_exception_rolls_back_previous_video(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "library"
@@ -1067,6 +1136,45 @@ class RollbackTests(PrepareHarness):
             self.assertIn("Rolled back completed prepare stages", stderr)
             for name, data in originals.items():
                 self.assertEqual((root / name).read_bytes(), data)
+
+    def test_rollback_removes_generated_container_output(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "library"
+            root.mkdir()
+            originals = {
+                "Show S01E01.mp4": b"first original",
+                "Show S01E02.mp4": b"second original",
+            }
+            for name, data in originals.items():
+                (root / name).write_bytes(data)
+
+            def embed(video: Path, options: object) -> bool | EmbedResult:
+                del options
+                if "E01" not in video.name:
+                    return False
+                output = video.with_suffix(".mkv")
+                output.write_bytes(b"generated")
+                video.unlink()
+                return EmbedResult(
+                    output=output,
+                    backup_dir=video.parent / "backup",
+                    completed=(video,),
+                    command=(),
+                )
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "tv", "--container", "mkv"],
+                embed=embed,
+            )
+
+            self.assertEqual(status, 1)
+            self.assertIn("Rolled back completed prepare stages", stderr)
+            for name, data in originals.items():
+                self.assertEqual((root / name).read_bytes(), data)
+            self.assertFalse(
+                (root / "Show S01E01.mkv").exists()
+            )
 
     def test_mid_file_failure_after_directory_rename_restores_tree(self) -> None:
         service = FakeLookupService(
@@ -1140,6 +1248,64 @@ class RollbackTests(PrepareHarness):
             self.assertFalse(
                 (subs / "Show S01E01.en.srt").exists()
             )
+
+    def test_preflight_rejects_sidecar_not_in_transaction(self) -> None:
+        service = FakeLookupService(
+            {"Show S01E01": "Correct Show S01E01"},
+            provider="tvdb",
+            identifier="42",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Show.S01E01.mkv"
+            subtitle = root / "Correct Show S01E01.en.srt"
+            video.write_bytes(b"original video")
+            subtitle.write_bytes(b"original subtitle")
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "tv", "--lookup", video.name],
+                service=service,
+            )
+
+            self.assertEqual(status, 1)
+            self.assertIn(
+                "not included in the prepare backup",
+                stderr,
+            )
+            self.assertIn(subtitle.name, stderr)
+            self.strip.assert_not_called()
+            self.embed.assert_not_called()
+            self.assertEqual(video.read_bytes(), b"original video")
+            self.assertEqual(subtitle.read_bytes(), b"original subtitle")
+            self.assertFalse((root / "Correct Show S01E01.mkv").exists())
+
+    def test_failure_restores_base_named_subtitle_from_subs_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subs = root / "Subs"
+            subs.mkdir()
+            video = root / "Show S01E01.mkv"
+            subtitle = subs / "Show S01E01.en.srt"
+            video.write_bytes(b"original video")
+            subtitle.write_bytes(b"original subtitle")
+
+            def embed(video_path: Path, options: object) -> bool:
+                del options
+                self.replace_bytes(video_path, b"modified video")
+                subtitle.unlink()
+                return False
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "tv", video.name],
+                embed=embed,
+            )
+
+            self.assertEqual(status, 1)
+            self.assertIn("Rolled back completed prepare stages", stderr)
+            self.assertEqual(video.read_bytes(), b"original video")
+            self.assertEqual(subtitle.read_bytes(), b"original subtitle")
 
     def test_failure_restores_directory_rename(self) -> None:
         service = FakeLookupService(

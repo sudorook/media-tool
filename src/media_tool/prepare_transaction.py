@@ -30,21 +30,43 @@ def _unique_directory(parent: Path) -> Path:
 class PrepareTransaction:
     """Snapshot source files before stages and restore them on failure."""
 
-    def __init__(self, root: Path, *, retain: bool) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        retain: bool,
+        anchor: Path | None = None,
+    ) -> None:
         self.root = root
         self.retain = retain
+        self.anchor = anchor if anchor is not None else root.parent
         self.directory: Path | None = None
         self.records: list[tuple[Path, Path]] = []
+        self.generated: list[Path] = []
 
     def _ensure_directory(self) -> Path:
         if self.directory is None:
-            self.directory = _unique_directory(self.root.parent)
+            self.directory = _unique_directory(self.anchor)
             self.directory.mkdir()
             debugging.LOGGER.debug(
                 "prepare transaction directory: %s",
                 self.directory,
             )
         return self.directory
+
+    def record_generated(self, source: Path, output: Path) -> None:
+        """Register a stage-created output that rollback must remove."""
+
+        if output == source:
+            return
+        protected = {current for _, current in self.records}
+        if output in protected or output in self.generated:
+            return
+        self.generated.append(output)
+        debugging.LOGGER.debug(
+            "recorded generated output: %s",
+            output,
+        )
 
     def backup(self, paths: Iterable[tuple[Path, Path]]) -> None:
         """Snapshot ``(original_path, current_path)`` pairs."""
@@ -68,7 +90,7 @@ class PrepareTransaction:
             preserved = debugging.preserve_artifact(
                 path,
                 label=label,
-                anchor=self.root.parent,
+                anchor=self.anchor,
             )
             if preserved is None:
                 raise OSError(f"cannot preserve failed output {path}")
@@ -77,6 +99,21 @@ class PrepareTransaction:
 
     def rollback(self) -> list[str]:
         errors: list[str] = []
+        for generated in reversed(self.generated):
+            try:
+                if not (generated.exists() or generated.is_symlink()):
+                    continue
+                if generated.is_dir() and not generated.is_symlink():
+                    errors.append(
+                        f"cannot remove generated directory {generated.name!r}"
+                    )
+                    continue
+                self._discard(generated, generated.name)
+            except OSError as error:
+                errors.append(
+                    f"cannot remove generated output {generated.name!r}: "
+                    f"{error}"
+                )
         for backup, current in reversed(self.records):
             try:
                 if current.exists() or current.is_symlink():

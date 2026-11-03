@@ -30,14 +30,17 @@ from .naming import (
     RenameExecutionError,
     RenameOperation,
     execute_rename_plan,
+    resolve_language,
 )
 from .prepare import PrepareError, resolve_prepare_target
 from .prepare_transaction import PrepareTransaction, rollback_renames
 from .subtitles import (
     EmbedOptions,
+    EmbedResult,
     SubtitleError,
     SubtitleExecutionError,
     build_embed_plan,
+    discover_subtitles,
     execute_embed_plan,
 )
 
@@ -150,7 +153,11 @@ def _strip(video: Path, keep: bool) -> bool:
     return True
 
 
-def _embed_subtitles(video: Path, options: EmbedOptions) -> bool:
+def _embed_subtitles(
+    video: Path,
+    options: EmbedOptions,
+) -> bool | EmbedResult:
+    """Embed subtitles and return the generated result on installation."""
     debugging.LOGGER.debug("prepare: embedding subtitles into %s", video)
     try:
         plan = build_embed_plan(video, options)
@@ -202,7 +209,7 @@ def _embed_subtitles(video: Path, options: EmbedOptions) -> bool:
     if result.backup_dir.exists():
         print(f"Backup: {result.backup_dir.name}")
     debugging.LOGGER.debug("prepare: embedded subtitles into %s", video)
-    return True
+    return result
 
 
 def main(
@@ -325,7 +332,11 @@ def _prepare(
         (final_path(video) for video in target.videos),
         key=lambda path: (str(path.parent), path.name),
     )
-    transaction = PrepareTransaction(target.root, retain=arguments.keep)
+    transaction = PrepareTransaction(
+        target.root,
+        retain=arguments.keep,
+        anchor=final_path(target.root).parent,
+    )
     try:
         transaction.backup(
             (source, final_path(source)) for source in target.sources
@@ -387,13 +398,56 @@ def _prepare(
         print("Rolled back completed prepare stages.", file=sys.stderr)
         return 1
 
+    discovery_language = resolve_language(arguments.language)
+    if discovery_language is not None:
+        protected = {
+            current.resolve() for _, current in transaction.records
+        }
+        unprotected: list[Path] = []
+        seen: set[Path] = set()
+        for video in videos:
+            try:
+                candidates, _ = discover_subtitles(
+                    video,
+                    default_language=discovery_language,
+                    strict_directories=True,
+                )
+            except OSError as error:
+                print(
+                    f"error: cannot verify subtitle inputs for "
+                    f"{video.name!r}: {error}",
+                    file=sys.stderr,
+                )
+                return rollback(f"subtitle preflight failed for {video}")
+            required = {video}
+            for candidate in candidates:
+                required.add(candidate.path)
+                if candidate.index_path is not None:
+                    required.add(candidate.index_path)
+            for path in required:
+                resolved = path.resolve()
+                if resolved not in protected and resolved not in seen:
+                    unprotected.append(path)
+                    seen.add(resolved)
+        if unprotected:
+            names = ", ".join(repr(path.name) for path in unprotected)
+            print(
+                "error: refusing to process files not included in the "
+                f"prepare backup: {names}",
+                file=sys.stderr,
+            )
+            return rollback("unprotected subtitle inputs discovered")
+
     for video in videos:
         debugging.LOGGER.debug("prepare: processing video %s", video)
         try:
             if not _strip(video, False):
                 return rollback(f"metadata stage failed for {video}")
-            if not _embed_subtitles(video, subtitle_options):
+            outcome = _embed_subtitles(video, subtitle_options)
+            if not outcome:
                 return rollback(f"subtitle stage failed for {video}")
+            if isinstance(outcome, EmbedResult):
+                transaction.record_generated(video, outcome.output)
         except Exception as error:
             print(
                 f"error: prepare stage failed for {video}: {error}",

@@ -209,6 +209,69 @@ class SingleVideoTests(unittest.TestCase):
                 ],
             )
 
+    def test_includes_base_named_subtitles_and_vobsub_from_subtitles_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subs = root / "Subs"
+            subs.mkdir()
+            video = root / "Show.S01E01.mkv"
+            video.write_bytes(b"")
+            names = (
+                "Show.S01E01.en.idx",
+                "Show.S01E01.en.srt",
+                "Show.S01E01.en.sub",
+                "Show.S01E02.en.srt",
+            )
+            for name in names:
+                (subs / name).write_bytes(b"")
+
+            target = resolve_media_target(video)
+
+            self.assertEqual(
+                {
+                    path.relative_to(root).as_posix()
+                    for path in target.sources
+                },
+                {
+                    "Show.S01E01.mkv",
+                    "Subs/Show.S01E01.en.idx",
+                    "Subs/Show.S01E01.en.srt",
+                    "Subs/Show.S01E01.en.sub",
+                },
+            )
+
+    def test_includes_numeric_subtitles_matching_video_episode(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subs = root / "Subs"
+            subs.mkdir()
+            video = root / "Episode 01.mkv"
+            video.write_bytes(b"")
+            names = (
+                "01 ENG.srt",
+                "01 POR.srt",
+                "02 ENG.srt",
+                "Subs/01 FRE.srt",
+                "Subs/02 POR.srt",
+            )
+            for name in names:
+                (root / name).write_bytes(b"")
+
+            target = resolve_media_target(video)
+
+            self.assertEqual(
+                {
+                    path.relative_to(root).as_posix()
+                    for path in target.sources
+                },
+                {
+                    "Episode 01.mkv",
+                    "01 ENG.srt",
+                    "01 POR.srt",
+                    "Subs/01 FRE.srt",
+                },
+            )
+
     def test_includes_language_only_subtitles_for_unique_video(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -237,7 +300,7 @@ class SingleVideoTests(unittest.TestCase):
                 },
             )
 
-    def test_excludes_ambiguous_language_only_subtitles(self) -> None:
+    def test_excludes_ambiguous_language_and_numeric_subtitles(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             subs = root / "Subs"
@@ -247,6 +310,7 @@ class SingleVideoTests(unittest.TestCase):
             video.write_bytes(b"")
             other.write_bytes(b"")
             (subs / "ENG.srt").write_bytes(b"")
+            (root / "01 ENG.srt").write_bytes(b"")
 
             target = resolve_media_target(video)
 

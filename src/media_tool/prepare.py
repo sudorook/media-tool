@@ -10,13 +10,17 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from .lookup import LookupError, parse_cleaned_title
 from .naming import (
     MediaKind,
     classify_media,
     is_extra_media,
+    normalize_filename_details,
     parse_subtitle_metadata,
+    resolve_language,
     strip_version_label,
 )
+from .subtitles import discover_subtitles
 
 _PREPARE_VIDEO_CONTAINERS = frozenset({".avi", ".m4v", ".mkv", ".mp4"})
 _EXTRA_DIRECTORIES = frozenset(
@@ -101,6 +105,21 @@ def _primary_videos(sources: tuple[Path, ...]) -> tuple[Path, ...]:
     )
 
 
+def _video_episode_number(video: Path) -> int | None:
+    normalized = normalize_filename_details(video.name, is_tv=True)
+    if normalized is None:
+        return None
+    stem = Path(normalized.name).stem
+    try:
+        query = parse_cleaned_title(stem, "tv")
+    except LookupError:
+        try:
+            query = parse_cleaned_title(f"Video {stem}", "tv")
+        except LookupError:
+            return None
+    return query.episode
+
+
 def _language_only_subtitles(video: Path) -> tuple[Path, ...]:
     directory = video.parent
     other_videos = [
@@ -122,13 +141,22 @@ def _language_only_subtitles(video: Path) -> tuple[Path, ...]:
         ):
             candidates.extend(_visible_files(child))
 
+    episode_number = _video_episode_number(video)
     found: list[Path] = []
     for entry in candidates:
         if entry == video or classify_media(entry.name) is not MediaKind.SUBTITLE:
             continue
         metadata = parse_subtitle_metadata(entry.stem)
-        if metadata.title or metadata.language is None:
+        if metadata.language is None:
             continue
+        if metadata.title:
+            if not (
+                metadata.title.isdecimal()
+                and len(metadata.title) <= 3
+                and episode_number is not None
+                and int(metadata.title) == episode_number
+            ):
+                continue
         found.append(entry)
     return tuple(found)
 
@@ -143,6 +171,28 @@ def _matches_base(stem: str, base: str) -> bool:
         and bool(remainder)
         and remainder[0] in " ._-"
     )
+
+
+def _subtitle_directory_companions(video: Path) -> tuple[Path, ...]:
+    language = resolve_language("eng")
+    if language is None:
+        return ()
+    candidates, _ = discover_subtitles(
+        video,
+        default_language=language,
+        strict_directories=True,
+    )
+    bases = {video.stem, strip_version_label(video.stem)}
+    found: list[Path] = []
+    for candidate in candidates:
+        if candidate.path.parent == video.parent:
+            continue
+        if not any(_matches_base(candidate.path.stem, base) for base in bases):
+            continue
+        found.append(candidate.path)
+        if candidate.index_path is not None:
+            found.append(candidate.index_path)
+    return tuple(found)
 
 
 def resolve_media_target(target: str | Path | None = None) -> MediaTarget:
@@ -178,6 +228,7 @@ def resolve_media_target(target: str | Path | None = None) -> MediaTarget:
         and _matches_base(entry.stem, base)
     ]
     companions.extend(_language_only_subtitles(path))
+    companions.extend(_subtitle_directory_companions(path))
     sources = tuple(
         sorted(
             {path, *companions},
