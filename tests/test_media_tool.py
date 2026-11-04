@@ -109,6 +109,64 @@ class FilenameNormalizationTests(unittest.TestCase):
                 self.assertEqual(normalized.name, expected)
                 self.assertEqual(queries, ["Example Movie (2001)"])
 
+    def test_upload_variants_preserve_release_year_and_languages(self) -> None:
+        cases = (
+            (
+                "Example Classic - Thriller 1982 Eng Rus Multi Subs "
+                "1080p [Hevc10bit-mp4].mp4",
+                "Example Classic (1982).mp4",
+                "Example Classic (1982)",
+            ),
+            (
+                "Example Classic - Thriller 1982 English.srt",
+                "Example Classic (1982).en.srt",
+                "Example Classic (1982)",
+            ),
+            (
+                "Example Classic - Thriller 1982 Russian.srt",
+                "Example Classic (1982).ru.srt",
+                "Example Classic (1982)",
+            ),
+            (
+                "Example Echo - Horror 1999 Eng Rus Comm Multi Subs "
+                "1080p [Hevc10bit-mp4].mp4",
+                "Example Echo (1999).mp4",
+                "Example Echo (1999)",
+            ),
+            (
+                "Example Echo - Horror 1999 4k English.srt",
+                "Example Echo (1999).en.srt",
+                "Example Echo (1999)",
+            ),
+            (
+                "Example Echo - Horror 1999 4k Russian.srt",
+                "Example Echo (1999).ru.srt",
+                "Example Echo (1999)",
+            ),
+            (
+                "Example Decision - Example Actor 1996 x10 Multi.idx",
+                "Example Decision (1996).idx",
+                "Example Decision (1996)",
+            ),
+            (
+                "Example Decision - Example Actor 1996 x10 Multi.sub",
+                "Example Decision (1996).sub",
+                "Example Decision (1996)",
+            ),
+        )
+        for source, expected, query in cases:
+            with self.subTest(source=source):
+                self.assert_normalizes(source, expected)
+                queries: list[str] = []
+                normalized = normalize_filename_details(
+                    source,
+                    title_lookup=(
+                        lambda title: queries.append(title) or title
+                    ),
+                )
+                self.assertEqual(normalized.name, expected)
+                self.assertEqual(queries, [query])
+
     def test_dashed_title_without_language_list_is_preserved(self) -> None:
         self.assert_normalizes(
             "Movie - Part Two 2020 1080p.mkv",

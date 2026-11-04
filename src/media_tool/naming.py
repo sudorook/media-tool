@@ -191,7 +191,7 @@ _RELEASE_TAG_CATEGORIES: dict[str, str] = {
 _SIMPLE_FLAGS = frozenset({"cc", "default", "foreign", "forced", "sdh"})
 _IGNORED_SUBTITLE_SUFFIXES = frozenset({"full"})
 _UPLOAD_LANGUAGE_MARKERS = frozenset(
-    {"multi", "sub", "subs", "subtitle", "subtitles"}
+    {"comm", "multi", "sub", "subs", "subtitle", "subtitles"}
 )
 _SPECIAL_LANGUAGE_ALIASES: dict[str, tuple[str, str | None, str | None]] = {
     "es-la": ("es", "LA", None),
@@ -752,34 +752,61 @@ def _upload_language_run_end(
     if end <= anchor_end:
         return None
     languages = 0
+    saw_track_count = False
+    saw_multi = False
     for token in tokens[anchor_end:end]:
         key = _token_key(token.text)
         if key in _UPLOAD_LANGUAGE_MARKERS:
+            saw_multi = saw_multi or key == "multi"
+            continue
+        if re.fullmatch(r"x\d+", token.text, re.IGNORECASE) is not None:
+            saw_track_count = True
             continue
         if resolve_language(token.text) is not None:
             languages += 1
             continue
         return None
-    return end if languages else None
+    if languages or (saw_track_count and saw_multi):
+        return end
+    return None
+
+
+def _upload_year_index(
+    value: str,
+    tokens: tuple[_Token, ...],
+) -> int | None:
+    parsed_language = _find_language_suffix(value)
+    trailing_language_index = (
+        len(_tokenize(parsed_language[0]))
+        if parsed_language is not None
+        else None
+    )
+    for index in range(len(tokens) - 1, -1, -1):
+        token = tokens[index]
+        if _is_parenthetical(token) or not _is_year_text(token.text):
+            continue
+        if _upload_language_run_end(tokens, index + 1) is not None:
+            return index
+        if (
+            trailing_language_index is not None
+            and index + 1 < trailing_language_index
+            and all(
+                tokens[candidate].text.casefold() in {"4k", "8k", "uhd"}
+                or _release_tag_at(tokens, candidate) is not None
+                for candidate in range(index + 1, trailing_language_index)
+            )
+        ):
+            return index
+    return None
 
 
 def _strip_upload_title_descriptor(value: str) -> str:
     tokens = _tokenize(value)
     if not tokens:
         return value
-    year_index = next(
-        (
-            index
-            for index, token in enumerate(tokens)
-            if not _is_parenthetical(token) and _is_year_text(token.text)
-        ),
-        None,
-    )
+    year_index = _upload_year_index(value, tokens)
     if year_index is None:
         return value
-    if _upload_language_run_end(tokens, year_index + 1) is None:
-        return value
-
     descriptor_index = next(
         (
             index
@@ -794,7 +821,16 @@ def _strip_upload_title_descriptor(value: str) -> str:
     prefix = value[: tokens[descriptor_index].start].rstrip(_SEPARATORS)
     if not prefix:
         return value
-    return f"{prefix} {value[tokens[year_index].start :].strip()}"
+    year = tokens[year_index]
+    if _upload_language_run_end(tokens, year_index + 1) is not None:
+        remainder = value[year.start + len(year.text) :].strip()
+    else:
+        parsed_language = _find_language_suffix(value)
+        if parsed_language is None:
+            return value
+        language_index = len(_tokenize(parsed_language[0]))
+        remainder = value[tokens[language_index].start :].strip()
+    return f"{prefix} ({year.text}) {remainder}"
 
 
 def _render_gap(gap: str) -> str:
@@ -898,6 +934,12 @@ def cleanup_title(
         ),
         None,
     )
+    upload_year_index = (
+        None if is_tv else _upload_year_index(value, tokens)
+    )
+    if upload_year_index is not None:
+        parenthetical_year_index = None
+        plain_year_index = upload_year_index
     episode_index = next(
         (
             index
