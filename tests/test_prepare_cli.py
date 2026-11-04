@@ -397,6 +397,98 @@ class MoviePrepareTests(PrepareHarness):
                 ).exists()
             )
 
+    def test_upload_descriptor_language_list_prepare(self) -> None:
+        service = FakeLookupService(
+            {"Example Movie (2001)": "Example Movie (2001)"},
+            provider="tmdb",
+            identifier="90011",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / (
+                "Example Movie - Example Actor 2001 Eng Rus Multi Subs "
+                "1080p [Hevc10bit-mp4]"
+            )
+            root.mkdir()
+            (root / f"{root.name}.mp4").write_bytes(b"video")
+            (root / "INFO.nfo").write_text("metadata", encoding="utf-8")
+            subtitles = root / "Subtitles"
+            subtitles.mkdir()
+            (subtitles / "Example Movie - Thriller 2001 English.srt").write_bytes(
+                b"english"
+            )
+            (subtitles / "Example Movie - Thriller 2001 Russian.srt").write_bytes(
+                b"russian"
+            )
+            plans: list[EmbedPlan] = []
+
+            def probe(path: Path, **_: object) -> MediaInfo:
+                if path.suffix.casefold() in {".srt", ".ass", ".vtt"}:
+                    return MediaInfo(
+                        streams=(
+                            StreamInfo(
+                                index=0,
+                                codec_type="subtitle",
+                                codec_name="subrip",
+                            ),
+                        )
+                    )
+                return MediaInfo(
+                    streams=(StreamInfo(index=0, codec_type="video"),)
+                )
+
+            def execute(plan: EmbedPlan) -> SimpleNamespace:
+                plans.append(plan)
+                return SimpleNamespace(
+                    output=plan.output,
+                    backup_dir=plan.video.parent / "backup",
+                )
+
+            with patch(
+                "media_tool.subtitles.probe_media",
+                side_effect=probe,
+            ), patch(
+                "media_tool.prepare_cli.execute_embed_plan",
+                side_effect=execute,
+            ):
+                status, _, stderr = self.run_cli(
+                    parent,
+                    ["--type", "movie", "--lookup", str(root)],
+                    cwd=parent,
+                    service=service,
+                    actual_embed=True,
+                )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(service.calls, ["Example Movie (2001)"])
+            canonical = parent / "Example Movie (2001) [tmdbid-90011]"
+            expected = (
+                canonical
+                / "Example Movie (2001) [tmdbid-90011] - 1080p 2.0ch.mp4"
+            )
+            self.assertTrue(expected.exists())
+            self.assertTrue((canonical / "INFO.nfo").exists())
+            self.assertTrue(
+                (
+                    canonical / "Example Movie (2001) [tmdbid-90011].en.srt"
+                ).exists()
+            )
+            self.assertTrue(
+                (
+                    canonical / "Example Movie (2001) [tmdbid-90011].ru.srt"
+                ).exists()
+            )
+            self.assertFalse(root.exists())
+            self.assertEqual(len(plans), 1)
+            self.assertEqual(plans[0].video, expected)
+            self.assertEqual(
+                [source.path.name for source in plans[0].sources],
+                [
+                    "Example Movie (2001) [tmdbid-90011].en.srt",
+                    "Example Movie (2001) [tmdbid-90011].ru.srt",
+                ],
+            )
+
     def test_movie_lookup_removes_radiance_release_label(self) -> None:
         service = FakeLookupService(
             {

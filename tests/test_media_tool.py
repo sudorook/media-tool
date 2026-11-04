@@ -77,6 +77,48 @@ class FilenameNormalizationTests(unittest.TestCase):
         self.assertEqual(normalize_filename(source, is_tv=is_tv), expected)
         self.assertEqual(normalize_filename(expected, is_tv=is_tv), expected)
 
+    def test_dashed_upload_descriptor_and_language_list(self) -> None:
+        video = (
+            "Example Movie - Example Actor 2001 Eng Rus Multi Subs "
+            "1080p [Hevc10bit-mp4].mp4"
+        )
+        self.assert_normalizes(video, "Example Movie (2001).mp4")
+
+        queries: list[str] = []
+        normalized = normalize_filename_details(
+            video,
+            title_lookup=lambda title: queries.append(title) or title,
+        )
+        self.assertEqual(normalized.name, "Example Movie (2001).mp4")
+        self.assertEqual(queries, ["Example Movie (2001)"])
+
+        subtitles = {
+            "Example Movie - Thriller 2001 English.srt": "Example Movie (2001).en.srt",
+            "Example Movie - Thriller 2001 Russian.srt": "Example Movie (2001).ru.srt",
+        }
+        for source, expected in subtitles.items():
+            with self.subTest(source=source):
+                self.assert_normalizes(source, expected)
+                queries = []
+                normalized = normalize_filename_details(
+                    source,
+                    title_lookup=(
+                        lambda title: queries.append(title) or title
+                    ),
+                )
+                self.assertEqual(normalized.name, expected)
+                self.assertEqual(queries, ["Example Movie (2001)"])
+
+    def test_dashed_title_without_language_list_is_preserved(self) -> None:
+        self.assert_normalizes(
+            "Movie - Part Two 2020 1080p.mkv",
+            "Movie - Part Two (2020).mkv",
+        )
+        self.assert_normalizes(
+            "Example Movie - Thriller 2001.mkv",
+            "Example Movie - Thriller (2001).mkv",
+        )
+
     def test_companion_subtitle_languages(self) -> None:
         self.assert_normalizes("Movie.2020.en.srt", "Movie (2020).en.srt")
         self.assert_normalizes("Movie.2020-en.srt", "Movie (2020).en.srt")

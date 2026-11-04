@@ -190,6 +190,9 @@ _RELEASE_TAG_CATEGORIES: dict[str, str] = {
 }
 _SIMPLE_FLAGS = frozenset({"cc", "default", "foreign", "forced", "sdh"})
 _IGNORED_SUBTITLE_SUFFIXES = frozenset({"full"})
+_UPLOAD_LANGUAGE_MARKERS = frozenset(
+    {"multi", "sub", "subs", "subtitle", "subtitles"}
+)
 _SPECIAL_LANGUAGE_ALIASES: dict[str, tuple[str, str | None, str | None]] = {
     "es-la": ("es", "LA", None),
     "chi(traditional)": ("zh", None, "Hant"),
@@ -741,6 +744,59 @@ def _release_cut(tokens: tuple[_Token, ...], anchor_end: int) -> int:
     return len(tokens)
 
 
+def _upload_language_run_end(
+    tokens: tuple[_Token, ...],
+    anchor_end: int,
+) -> int | None:
+    end = _release_cut(tokens, anchor_end)
+    if end <= anchor_end:
+        return None
+    languages = 0
+    for token in tokens[anchor_end:end]:
+        key = _token_key(token.text)
+        if key in _UPLOAD_LANGUAGE_MARKERS:
+            continue
+        if resolve_language(token.text) is not None:
+            languages += 1
+            continue
+        return None
+    return end if languages else None
+
+
+def _strip_upload_title_descriptor(value: str) -> str:
+    tokens = _tokenize(value)
+    if not tokens:
+        return value
+    year_index = next(
+        (
+            index
+            for index, token in enumerate(tokens)
+            if not _is_parenthetical(token) and _is_year_text(token.text)
+        ),
+        None,
+    )
+    if year_index is None:
+        return value
+    if _upload_language_run_end(tokens, year_index + 1) is None:
+        return value
+
+    descriptor_index = next(
+        (
+            index
+            for index in range(year_index - 1, 0, -1)
+            if re.fullmatch(r"\s+-\s+", tokens[index].gap_before) is not None
+        ),
+        None,
+    )
+    if descriptor_index is None:
+        return value
+
+    prefix = value[: tokens[descriptor_index].start].rstrip(_SEPARATORS)
+    if not prefix:
+        return value
+    return f"{prefix} {value[tokens[year_index].start :].strip()}"
+
+
 def _render_gap(gap: str) -> str:
     if "-" in gap:
         return "-" if gap == "-" else " - "
@@ -820,6 +876,7 @@ def cleanup_title(
     """Normalize release metadata while preserving legitimate title text."""
 
     value = _prepare_youtube_title(value)
+    value = _strip_upload_title_descriptor(value)
     tokens = _merge_decimal_episodes(_tokenize(value))
     if not tokens:
         return ""
@@ -870,6 +927,13 @@ def cleanup_title(
     anchor_end = max(anchor_candidates, default=0)
 
     kept = tokens[: _release_cut(tokens, anchor_end)]
+    if not is_tv and first_year_index is not None:
+        language_end = _upload_language_run_end(
+            kept,
+            first_year_index + 1,
+        )
+        if language_end is not None:
+            kept = kept[: first_year_index + 1]
     dropped = _drop_leading_release_groups(kept)
     seasonless_episode_index: int | None = None
     seasonless_season = 1
@@ -1049,6 +1113,7 @@ def normalize_filename_details(
     stem = path.stem
     if kind is MediaKind.VIDEO and version_label is not None:
         stem = strip_version_label(stem)
+    stem = _strip_upload_title_descriptor(stem)
 
     if kind is MediaKind.SUBTITLE:
         metadata = parse_subtitle_metadata(stem)
