@@ -271,6 +271,7 @@ class EmbedPlan:
     sources: tuple[SubtitleSource, ...]
     existing_subtitle_count: int
     default_source_index: int | None
+    existing_subtitle_codecs: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
 
@@ -829,6 +830,9 @@ def build_embed_plan(
         sources=tuple(sources),
         existing_subtitle_count=len(existing_subtitles),
         default_source_index=default_source_index,
+        existing_subtitle_codecs=tuple(
+            stream.codec_name or "" for stream in existing_subtitles
+        ),
         warnings=tuple(warnings),
         errors=tuple(errors),
     )
@@ -865,6 +869,15 @@ def _target_subtitle_codec(source: SubtitleSource, output: str) -> str:
     if source.codec_name in {"ass", "ssa", "subrip"}:
         return "copy"
     return "subrip"
+
+
+def _target_existing_subtitle_codec(
+    codec_name: str | None,
+    output: str,
+) -> str:
+    if output == ".mkv" and codec_name == "mov_text":
+        return "subrip"
+    return "copy"
 
 
 def _source_dispositions(
@@ -947,7 +960,16 @@ def build_ffmpeg_command(
     existing_count = 0 if plan.options.force else plan.existing_subtitle_count
     if not plan.options.force:
         for subtitle_index in range(existing_count):
-            command.extend(["-c:s:%d" % subtitle_index, "copy"])
+            codec_name = (
+                plan.existing_subtitle_codecs[subtitle_index]
+                if subtitle_index < len(plan.existing_subtitle_codecs)
+                else None
+            )
+            codec = _target_existing_subtitle_codec(
+                codec_name,
+                plan.output_container,
+            )
+            command.extend(["-c:s:%d" % subtitle_index, codec])
 
     output_subtitle_index = existing_count
     for source in plan.sources:

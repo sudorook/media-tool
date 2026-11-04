@@ -23,7 +23,12 @@ from media_tool.prepare_cli import _embed_subtitles, _strip, main
 from media_tool.metadata import MetadataExecutionError
 from media_tool.naming import TitleMetadata
 from media_tool.probe import MediaInfo, StreamInfo
-from media_tool.subtitles import EmbedPlan, EmbedResult, SubtitleSource
+from media_tool.subtitles import (
+    EmbedPlan,
+    EmbedResult,
+    SubtitleSource,
+    build_ffmpeg_command,
+)
 
 _DEFAULT = object()
 
@@ -580,6 +585,78 @@ class MoviePrepareTests(PrepareHarness):
                     "Example Classic (1982) [tmdbid-90012].ru.srt",
                 ],
             )
+
+    def test_prepare_converts_existing_mov_text_for_mkv(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Movie.2020.mp4").write_bytes(b"video")
+            (root / "Movie.2020.en.srt").write_bytes(b"subtitle")
+            plans: list[EmbedPlan] = []
+            commands: list[list[str]] = []
+
+            def probe(path: Path, **_: object) -> MediaInfo:
+                if path.suffix.casefold() == ".srt":
+                    return MediaInfo(
+                        streams=(
+                            StreamInfo(
+                                index=0,
+                                codec_type="subtitle",
+                                codec_name="subrip",
+                            ),
+                        )
+                    )
+                return MediaInfo(
+                    streams=(
+                        StreamInfo(
+                            index=0,
+                            codec_type="video",
+                            codec_name="h264",
+                        ),
+                        StreamInfo(
+                            index=1,
+                            codec_type="audio",
+                            codec_name="aac",
+                        ),
+                        StreamInfo(
+                            index=2,
+                            codec_type="subtitle",
+                            codec_name="mov_text",
+                        ),
+                    )
+                )
+
+            def execute(plan: EmbedPlan) -> SimpleNamespace:
+                plans.append(plan)
+                commands.append(build_ffmpeg_command(plan))
+                return SimpleNamespace(
+                    output=plan.output,
+                    backup_dir=plan.video.parent / "backup",
+                )
+
+            with patch(
+                "media_tool.subtitles.probe_media",
+                side_effect=probe,
+            ), patch(
+                "media_tool.prepare_cli.execute_embed_plan",
+                side_effect=execute,
+            ):
+                status, _, stderr = self.run_cli(
+                    root,
+                    ["--type", "movie", "--container", "mkv"],
+                    actual_embed=True,
+                )
+
+            self.assertEqual(status, 0, stderr)
+            movie = root / "Movie (2020)"
+            expected = movie / "Movie (2020) - 1080p 2.0ch.mp4"
+            expected_output = movie / "Movie (2020) - 1080p 2.0ch.mkv"
+            self.assertEqual(len(plans), 1)
+            self.assertEqual(plans[0].video, expected)
+            self.assertEqual(plans[0].output, expected_output)
+            self.assertEqual(plans[0].existing_subtitle_codecs, ("mov_text",))
+            command = commands[0]
+            self.assertEqual(command[command.index("-c:s:0") + 1], "subrip")
+            self.assertEqual(command[command.index("-c:s:1") + 1], "copy")
 
     def test_movie_lookup_removes_radiance_release_label(self) -> None:
         service = FakeLookupService(

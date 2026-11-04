@@ -104,6 +104,7 @@ def make_plan(
     force: bool = False,
     no_default: bool = False,
     existing: int = 0,
+    existing_codecs: tuple[str, ...] | None = None,
     default_index: int | None = None,
 ) -> EmbedPlan:
     video = output or root / "Movie.mkv"
@@ -120,6 +121,11 @@ def make_plan(
         sources=sources,
         existing_subtitle_count=existing,
         default_source_index=default_index,
+        existing_subtitle_codecs=(
+            existing_codecs
+            if existing_codecs is not None
+            else ("subrip",) * existing
+        ),
     )
 
 
@@ -413,6 +419,56 @@ class PlanningTests(unittest.TestCase):
             command = build_ffmpeg_command(plan)
             self.assertIn("-c:s:0", command)
             self.assertEqual(command[command.index("-c:s:0") + 1], "mov_text")
+
+    def test_explicit_mkv_converts_existing_mov_text(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mp4"
+            video.write_bytes(b"")
+            (root / "Movie.en.srt").write_bytes(b"")
+
+            def fake_probe(path: Path) -> MediaInfo:
+                if Path(path).suffix == ".srt":
+                    return subtitle_info("subrip")
+                return video_info("mov_text")
+
+            with patch("media_tool.subtitles.probe_media", side_effect=fake_probe):
+                plan = build_embed_plan(
+                    video,
+                    EmbedOptions(container="mkv"),
+                )
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(plan.output.suffix, ".mkv")
+            self.assertEqual(plan.existing_subtitle_codecs, ("mov_text",))
+            command = build_ffmpeg_command(plan)
+            self.assertEqual(command[command.index("-c:s:0") + 1], "subrip")
+            self.assertEqual(command[command.index("-c:s:1") + 1], "copy")
+
+    def test_vobsub_automatically_converts_existing_mov_text(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mp4"
+            video.write_bytes(b"")
+            (root / "Movie.en.sub").write_bytes(b"")
+            (root / "Movie.en.idx").write_bytes(b"")
+
+            def fake_probe(path: Path) -> MediaInfo:
+                if Path(path).suffix == ".idx":
+                    return subtitle_info("dvd_subtitle", count=2)
+                return video_info("mov_text")
+
+            with patch("media_tool.subtitles.probe_media", side_effect=fake_probe):
+                plan = build_embed_plan(video)
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(plan.output.suffix, ".mkv")
+            self.assertTrue(plan.sources[0].is_image)
+            self.assertEqual(plan.existing_subtitle_codecs, ("mov_text",))
+            command = build_ffmpeg_command(plan)
+            self.assertEqual(command[command.index("-c:s:0") + 1], "subrip")
+            self.assertEqual(command[command.index("-c:s:1") + 1], "copy")
+            self.assertEqual(command[command.index("-c:s:2") + 1], "copy")
 
     def test_image_subtitle_forces_matroska(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
