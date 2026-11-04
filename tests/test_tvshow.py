@@ -80,7 +80,7 @@ class DestinationTests(unittest.TestCase):
                 set(queries),
                 {"Example Mystery (1969) S00E01 Pilot"},
             )
-            canonical = parent / "Example Mystery (1969) [tvdbid=90008]"
+            canonical = parent / "Example Mystery (1969) [tvdbid-90008]"
             self.assertEqual(
                 plan.operations[0].destination,
                 canonical
@@ -121,7 +121,7 @@ class DestinationTests(unittest.TestCase):
             self.assertEqual(
                 plan.operations[0].destination,
                 parent
-                / "Example Minister [tvdbid=90009]"
+                / "Example Minister [tvdbid-90009]"
                 / "Season 1"
                 / "Example Minister S01E01 - Open Example.mkv",
             )
@@ -163,7 +163,7 @@ class DestinationTests(unittest.TestCase):
                     "Example Explorer (1982) S01E03",
                 },
             )
-            canonical = parent / "Example Explorer (1982) [tvdbid=90010]"
+            canonical = parent / "Example Explorer (1982) [tvdbid-90010]"
             destinations = {
                 operation.source.name: operation.destination
                 for operation in plan.operations
@@ -205,7 +205,7 @@ class DestinationTests(unittest.TestCase):
                 set(queries),
                 {f"{show_name} S01E01"},
             )
-            canonical = parent / f"{show_name} [tvdbid=888]"
+            canonical = parent / f"{show_name} [tvdbid-888]"
             self.assertEqual(
                 plan.operations[0].destination,
                 canonical / "Season 1" / f"{show_name} S01E01.mkv",
@@ -242,7 +242,7 @@ class DestinationTests(unittest.TestCase):
                 set(queries),
                 {f"{show_name} S01E01 - Pilot"},
             )
-            canonical = parent / f"{show_name} [tvdbid=999]"
+            canonical = parent / f"{show_name} [tvdbid-999]"
             self.assertEqual(
                 plan.operations[0].destination,
                 canonical / "Season 1" / f"{show_name} S01E01 - Pilot.mkv",
@@ -315,7 +315,7 @@ class DestinationTests(unittest.TestCase):
                 operation.source.name: operation.destination
                 for operation in plan.operations
             }
-            show_root = root / "Example Anthology (1988) [tvdbid=42]"
+            show_root = root / "Example Anthology (1988) [tvdbid-42]"
             for code, language in languages.items():
                 self.assertEqual(
                     destinations[f"{code}.srt"],
@@ -497,7 +497,7 @@ class DestinationTests(unittest.TestCase):
                     "Example Mystery (1969) S03E02",
                 },
             )
-            canonical = parent / "Example Mystery (1969) [tmdbid=123]"
+            canonical = parent / "Example Mystery (1969) [tmdbid-123]"
             destinations = {
                 operation.source: operation.destination
                 for operation in plan.operations
@@ -589,7 +589,7 @@ class DestinationTests(unittest.TestCase):
             )
 
             self.assertFalse(plan.errors)
-            canonical = parent / "Show (2020) [tvdbid=123]"
+            canonical = parent / "Show (2020) [tvdbid-123]"
             self.assertEqual(
                 plan.directory_operations[0].destination,
                 canonical,
@@ -642,7 +642,7 @@ class DestinationTests(unittest.TestCase):
                     "123",
                 ),
             )
-            (parent / "Show (2020) [tvdbid=123]").mkdir()
+            (parent / "Show (2020) [tvdbid-123]").mkdir()
 
             from media_tool.naming import RenameExecutionError
 

@@ -42,8 +42,10 @@ class MovieDestinationTests(unittest.TestCase):
             ).path
 
             self.assertEqual(
-                destination.parent,
-                root / "Movie (2020) [tmdbid=90011]",
+                destination,
+                root
+                / "Movie (2020) [tmdbid-90011]"
+                / "Movie (2020) [tmdbid-90011].mkv",
             )
 
     def test_preserves_existing_id_offline(self) -> None:
@@ -88,7 +90,17 @@ class MovieDestinationTests(unittest.TestCase):
             self.assertEqual(video.parent, subtitle.parent)
             self.assertEqual(
                 video.parent,
-                root / "Example Ghost Story (1987) [tmdbid=90013]",
+                root / "Example Ghost Story (1987) [tmdbid-90013]",
+            )
+            self.assertEqual(
+                video.name,
+                "Example Ghost Story (1987) [tmdbid-90013] "
+                "- 1080p 2.0ch.mkv",
+            )
+            self.assertEqual(
+                subtitle.name,
+                "Example Ghost Story (1987) [tmdbid-90013] "
+                "- 1080p 2.0ch.en.srt",
             )
 
     def test_companions_share_movie_folder(self) -> None:
@@ -158,7 +170,7 @@ class MovieRootTests(unittest.TestCase):
             )
 
             self.assertFalse(plan.errors)
-            canonical = parent / "Official Movie (2020) [tmdbid=90011]"
+            canonical = parent / "Official Movie (2020) [tmdbid-90011]"
             self.assertEqual(len(plan.directory_operations), 1)
             self.assertEqual(plan.directory_operations[0].source, root)
             self.assertEqual(plan.directory_operations[0].destination, canonical)
@@ -167,11 +179,17 @@ class MovieRootTests(unittest.TestCase):
 
             self.assertFalse(root.exists())
             self.assertEqual(
-                (canonical / "Official Movie (2020).mkv").read_bytes(),
+                (
+                    canonical
+                    / "Official Movie (2020) [tmdbid-90011].mkv"
+                ).read_bytes(),
                 b"video",
             )
             self.assertEqual(
-                (canonical / "Official Movie (2020).en.srt").read_bytes(),
+                (
+                    canonical
+                    / "Official Movie (2020) [tmdbid-90011].en.srt"
+                ).read_bytes(),
                 b"subtitle",
             )
             self.assertEqual(

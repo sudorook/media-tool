@@ -23,6 +23,7 @@ from .organization import (
     iter_organizable_videos,
     organization_folder,
     organization_title,
+    provider_tag,
     title_matches_directory,
 )
 
@@ -114,4 +115,7 @@ class MovieOrganizer(FolderOrganizer):
             metadata=metadata,
             existing_name=existing_name,
         )
+        tag = provider_tag(metadata)
+        if tag is not None:
+            filename = f"{title} {tag}{filename[len(title):]}"
         return self._planned_destination(movie_folder, filename)

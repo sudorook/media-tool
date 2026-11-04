@@ -670,7 +670,7 @@ class TvshowTargetTests(CliHarness):
             )
 
             self.assertEqual(status, 0, stderr)
-            canonical = parent / "Show (2020) [tvdbid=123]"
+            canonical = parent / "Show (2020) [tvdbid-123]"
             self.assertFalse(root.exists())
             self.assertEqual(
                 (
@@ -825,12 +825,12 @@ class MovieFolderTests(CliHarness):
             )
 
             self.assertEqual(status, 0, stderr)
-            folder = root / "Movie (2020) [tmdbid=90011]"
+            folder = root / "Movie (2020) [tmdbid-90011]"
             self.assertEqual(
                 sorted(path.name for path in folder.iterdir()),
                 [
-                    "Movie (2020) - 1080p 2.0ch.mkv",
-                    "Movie (2020).en.srt",
+                    "Movie (2020) [tmdbid-90011] - 1080p 2.0ch.mkv",
+                    "Movie (2020) [tmdbid-90011].en.srt",
                 ],
             )
 
@@ -854,11 +854,12 @@ class MovieFolderTests(CliHarness):
             )
 
             self.assertEqual(status, 0, stderr)
-            canonical = parent / "Movie (2020) [tmdbid=90011]"
+            canonical = parent / "Movie (2020) [tmdbid-90011]"
             self.assertFalse(root.exists())
             self.assertEqual(
                 (
-                    canonical / "Movie (2020) - 1080p 2.0ch.mkv"
+                    canonical
+                    / "Movie (2020) [tmdbid-90011] - 1080p 2.0ch.mkv"
                 ).read_bytes(),
                 b"video",
             )

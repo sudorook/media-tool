@@ -29,7 +29,7 @@ from .naming import (
 )
 
 _PROVIDER_TAG_RE = re.compile(
-    r"\s*\[(?P<provider>tmdb|tvdb)id=(?P<identifier>[^\]]+)\]",
+    r"\s*\[(?P<provider>tmdb|tvdb)id[-=](?P<identifier>[^\]]+)\]",
     re.IGNORECASE,
 )
 _YEAR_RE = re.compile(r"^(?P<title>.+?)(?: \((?P<year>\d{4})\))?$")
@@ -59,7 +59,7 @@ def provider_tag(metadata: TitleMetadata | None) -> str | None:
         raise InvalidFilenameError(
             f"provider returned an unsafe identifier: {identifier!r}"
         )
-    return f"[{provider}id={identifier}]"
+    return f"[{provider}id-{identifier}]"
 
 
 def existing_provider_tag(name: str) -> str | None:

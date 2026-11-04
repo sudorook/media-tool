@@ -383,11 +383,19 @@ class MoviePrepareTests(PrepareHarness):
             )
 
             self.assertEqual(status, 0, stderr)
-            canonical = parent / "Official Movie (2020) [tmdbid=90011]"
-            expected = canonical / "Official Movie (2020) - 1080p 2.0ch.mkv"
+            canonical = parent / "Official Movie (2020) [tmdbid-90011]"
+            expected = (
+                canonical
+                / "Official Movie (2020) [tmdbid-90011] - 1080p 2.0ch.mkv"
+            )
             self.assertEqual(observed, [expected])
             self.assertTrue(expected.exists())
-            self.assertTrue((canonical / "Official Movie (2020).en.srt").exists())
+            self.assertTrue(
+                (
+                    canonical
+                    / "Official Movie (2020) [tmdbid-90011].en.srt"
+                ).exists()
+            )
 
     def test_movie_lookup_removes_radiance_release_label(self) -> None:
         service = FakeLookupService(
@@ -474,8 +482,8 @@ class MoviePrepareTests(PrepareHarness):
             self.assertEqual(status, 0, stderr)
             expected = (
                 parent
-                / "Movie (2020) [tmdbid=90011]"
-                / "Movie (2020) - 1080p 2.0ch.mkv"
+                / "Movie (2020) [tmdbid-90011]"
+                / "Movie (2020) [tmdbid-90011] - 1080p 2.0ch.mkv"
             )
             self.assertEqual(observed, [expected])
             self.assertTrue(expected.exists())
@@ -638,7 +646,7 @@ class SubtitleFlowTests(PrepareHarness):
                     "Example Mystery (1969) S03E02",
                 ],
             )
-            canonical = parent / "Example Mystery (1969) [tmdbid=123]"
+            canonical = parent / "Example Mystery (1969) [tmdbid-123]"
             self.assertEqual(len(plans), 2)
             for plan in plans:
                 episode = plan.video.name.split("E", 1)[1].split(".", 1)[0]
@@ -704,7 +712,7 @@ class SubtitleFlowTests(PrepareHarness):
             for plan in plans:
                 self.assertEqual(
                     plan.video.parent,
-                    root / "Example Anthology (1988) [tvdbid=42]" / "Season 1",
+                    root / "Example Anthology (1988) [tvdbid-42]" / "Season 1",
                 )
                 self.assertEqual(
                     {
@@ -885,7 +893,7 @@ class SubtitleFlowTests(PrepareHarness):
             self.assertEqual(len(plans), 1)
             plan = plans[0]
             expected_parent = (
-                root / "Example Ghost Story (1987) [tmdbid=90013]"
+                root / "Example Ghost Story (1987) [tmdbid-90013]"
             )
             self.assertEqual(plan.video.parent, expected_parent)
             self.assertEqual(len(plan.sources), 6)
@@ -1154,7 +1162,7 @@ class RollbackTests(PrepareHarness):
             )
 
             self.assertEqual(status, 0, stderr)
-            canonical = parent / "Show (2020) [tvdbid=42]"
+            canonical = parent / "Show (2020) [tvdbid-42]"
             prepared = (
                 canonical / "Season 1" / "Show (2020) S01E01.mkv"
             )
@@ -1252,7 +1260,7 @@ class RollbackTests(PrepareHarness):
             }
             for name, data in originals.items():
                 (root / name).write_bytes(data)
-            canonical = parent / "Show (2020) [tvdbid=42]"
+            canonical = parent / "Show (2020) [tvdbid-42]"
             failed_source = canonical / "Show.S01E02.mkv"
             original_rename = Path.rename
 
@@ -1393,7 +1401,7 @@ class RollbackTests(PrepareHarness):
             self.assertEqual(status, 1)
             self.assertIn("Rolled back completed prepare stages", stderr)
             self.assertTrue(root.is_dir())
-            self.assertFalse((parent / "Show (2020) [tvdbid=42]").exists())
+            self.assertFalse((parent / "Show (2020) [tvdbid-42]").exists())
             self.assertEqual((root / "Show.S01E01.mkv").read_bytes(), b"original")
             debug = tuple(parent.glob("debug_*"))
             self.assertEqual(len(debug), 1)
@@ -1441,7 +1449,7 @@ class RollbackTests(PrepareHarness):
             self.assertEqual(status, 1)
             self.assertIn("Rolled back completed prepare stages", stderr)
             self.assertTrue(root.is_dir())
-            self.assertFalse((parent / "Show (2020) [tvdbid=42]").exists())
+            self.assertFalse((parent / "Show (2020) [tvdbid-42]").exists())
             self.assertEqual((root / "Show.S01E01.mkv").read_bytes(), b"original")
             self.assertFalse(tuple(root.glob("debug_*")))
             debug = tuple(parent.glob("debug_*"))
