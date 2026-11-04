@@ -63,8 +63,45 @@ class MovieDestinationTests(unittest.TestCase):
                 "Movie (2020).mkv",
             )
 
-            self.assertEqual(destination.path.parent, root)
+            self.assertEqual(
+                destination.path,
+                root / "Movie (2020) [tmdbid=90011].mkv",
+            )
             self.assertEqual(destination.directory_operations, ())
+
+    def test_inherits_existing_id_offline_for_versions_and_companions(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "Example Ghost Story (1987) [tmdbid-90013]"
+            root.mkdir()
+            source = root / "Example.Ghost.Story.1987.mkv"
+            source.write_bytes(b"video")
+            organizer = MovieOrganizer(root)
+            organizer.analyze((source,))
+
+            video = organizer.destination(
+                source,
+                "Example Ghost Story (1987) - 1080p 2.0ch.mkv",
+            ).path
+            subtitle = organizer.destination(
+                source,
+                "Example Ghost Story (1987) - 1080p 2.0ch.en.srt",
+            ).path
+
+            self.assertEqual(
+                video,
+                root
+                / "Example Ghost Story (1987) [tmdbid-90013] "
+                "- 1080p 2.0ch.mkv",
+            )
+            self.assertEqual(
+                subtitle,
+                root
+                / "Example Ghost Story (1987) [tmdbid-90013] "
+                "- 1080p 2.0ch.en.srt",
+            )
 
     def test_versioned_companions_share_provider_folder(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

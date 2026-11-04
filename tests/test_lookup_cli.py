@@ -807,6 +807,42 @@ class MovieFolderTests(CliHarness):
             )
             self.assertIn("Movie (2020)/Movie (2020) - 1080p 2.0ch.mkv", stdout)
 
+    def test_offline_movie_repairs_missing_filename_id(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "Movie (2020) [tmdbid-90011]"
+            root.mkdir()
+            (root / "Movie.2020.mkv").write_bytes(b"video")
+            (root / "Movie.2020.en.srt").write_bytes(b"subtitle")
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "movie"],
+            )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(
+                sorted(path.name for path in root.iterdir()),
+                [
+                    "Movie (2020) [tmdbid-90011] - 1080p 2.0ch.mkv",
+                    "Movie (2020) [tmdbid-90011].en.srt",
+                ],
+            )
+
+            second, second_stdout, second_stderr = self.run_cli(
+                root,
+                ["--type", "movie"],
+            )
+
+            self.assertEqual(second, 0, second_stderr)
+            self.assertIn("Nothing to rename", second_stdout)
+            self.assertEqual(
+                sorted(path.name for path in root.iterdir()),
+                [
+                    "Movie (2020) [tmdbid-90011] - 1080p 2.0ch.mkv",
+                    "Movie (2020) [tmdbid-90011].en.srt",
+                ],
+            )
+
     def test_lookup_adds_tmdb_id_to_movie_folder(self) -> None:
         service = FakeMetadataLookupService(
             {"Movie (2020)": "Movie (2020)"},
