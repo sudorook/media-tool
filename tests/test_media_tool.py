@@ -26,6 +26,7 @@ from media_tool import (
 from media_tool.naming import (
     PlannedDestination,
     TitleMetadata,
+    is_extra_media,
     normalize_filename_details,
 )
 
@@ -555,6 +556,32 @@ class FilenameNormalizationTests(unittest.TestCase):
                         "Movie.2020.mkv",
                         title_lookup=lambda title, value=value: value,
                     )
+
+
+class ExtraMediaClassificationTests(unittest.TestCase):
+    def test_title_words_before_parenthesized_year_are_not_extras(self) -> None:
+        filenames = (
+            "The Other Example (2014).mkv",
+            "Interview with Example: The Example Chronicles (1994).mkv",
+            "A Short Example (2015).mkv",
+        )
+
+        for filename in filenames:
+            with self.subTest(filename=filename):
+                self.assertFalse(is_extra_media(filename))
+
+    def test_extra_markers_after_parenthesized_year_are_still_extras(
+        self,
+    ) -> None:
+        filenames = (
+            "Movie (2020) sample.mkv",
+            "Movie (2020) featurette.en.srt",
+            "Movie (2020) - Interview.mkv",
+        )
+
+        for filename in filenames:
+            with self.subTest(filename=filename):
+                self.assertTrue(is_extra_media(filename))
 
 
 class RenamePlanTests(unittest.TestCase):

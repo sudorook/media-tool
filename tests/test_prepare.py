@@ -330,6 +330,23 @@ class SingleVideoTests(unittest.TestCase):
             self.assertEqual(target.videos, (video.resolve(),))
             self.assertEqual(target.sources, (video.resolve(),))
 
+    def test_movie_titles_with_extra_words_are_valid_targets(self) -> None:
+        titles = (
+            "The Other Example (2014)",
+            "Interview with Example: The Example Chronicles (1994)",
+            "A Short Example (2015)",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for title in titles:
+                video = root / f"{title}.mkv"
+                video.write_bytes(b"")
+
+                with self.subTest(title=title):
+                    target = resolve_media_target(video)
+
+                    self.assertEqual(target.videos, (video.resolve(),))
+
     def test_episode_scope_excludes_other_episodes_and_prefix_collisions(
         self,
     ) -> None:

@@ -501,11 +501,17 @@ def is_extra_media(filename: str) -> bool:
         (
             index
             for index, token in enumerate(tokens)
-            if not _is_parenthetical(token)
-            and (
-                _is_year_text(token.text)
-                or _parse_episode(token.text) is not None
-                or _is_decimal_episode(token.text)
+            if (
+                _is_parenthetical(token)
+                and _is_year_text(_parenthetical_content(token))
+            )
+            or (
+                not _is_parenthetical(token)
+                and (
+                    _is_year_text(token.text)
+                    or _parse_episode(token.text) is not None
+                    or _is_decimal_episode(token.text)
+                )
             )
         ),
         None,
