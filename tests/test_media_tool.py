@@ -426,10 +426,16 @@ class FilenameNormalizationTests(unittest.TestCase):
         self.assert_normalizes(
             "raw.video.1080p.abcd.mkv", "raw video.mkv"
         )
+        self.assert_normalizes(
+            "Example.Crime.1967.Radiance."
+            "1080p.BluRay.x265.HEVC.FLAC.DUAL-RELGROUP.mkv",
+            "Example Crime (1967).mkv",
+        )
 
     def test_title_words_are_not_release_tags(self) -> None:
         self.assert_normalizes("Silence.2016.mkv", "Silence (2016).mkv")
         self.assert_normalizes("Japanese.2010.mkv", "Japanese (2010).mkv")
+        self.assert_normalizes("Radiance.2020.mkv", "Radiance (2020).mkv")
         self.assert_normalizes(
             "Example.Collection.2020.mkv", "Example Collection (2020).mkv"
         )

@@ -389,6 +389,63 @@ class MoviePrepareTests(PrepareHarness):
             self.assertTrue(expected.exists())
             self.assertTrue((canonical / "Official Movie (2020).en.srt").exists())
 
+    def test_movie_lookup_removes_radiance_release_label(self) -> None:
+        service = FakeLookupService(
+            {
+                "Example Crime (1967)": (
+                    "Example Crime (1967)"
+                )
+            }
+        )
+        release_name = (
+            "Example.Crime.1967.Radiance."
+            "1080p.BluRay.x265.HEVC.FLAC.DUAL-RELGROUP"
+        )
+        extras = {
+            "L'esempio di documentario.mkv": b"feature",
+            "L'esempio di approfondimento.mkv": b"featurette",
+            "Talking About 'Example Crime'.mkv": b"interview",
+            "Trailer.mkv": b"trailer",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / release_name
+            root.mkdir()
+            (root / f"{release_name}.mkv").write_bytes(b"video")
+            (root / "info.txt").write_bytes(b"notes")
+            extras_directory = root / "Extras"
+            extras_directory.mkdir()
+            for name, content in extras.items():
+                (extras_directory / name).write_bytes(content)
+
+            status, _, stderr = self.run_cli(
+                parent,
+                ["--type", "movie", "--lookup", str(root)],
+                service=service,
+                cwd=parent,
+            )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(
+                service.calls,
+                ["Example Crime (1967)"],
+            )
+            canonical = parent / "Example Crime (1967)"
+            expected = (
+                canonical
+                / "Example Crime (1967) - 1080p 2.0ch.mkv"
+            )
+            self.assertTrue(expected.exists())
+            self.assertFalse(root.exists())
+            prepared_extras = canonical / "Extras"
+            self.assertEqual(
+                {
+                    path.name: path.read_bytes()
+                    for path in prepared_extras.iterdir()
+                },
+                extras,
+            )
+
     def test_prepare_maps_unchanged_file_through_root_rename(self) -> None:
         service = FakeLookupService(
             {"Movie (2020)": "Movie (2020)"},

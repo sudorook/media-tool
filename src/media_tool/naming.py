@@ -171,6 +171,7 @@ _EDITION_TAGS = frozenset(
         "japanese",
         "limited",
         "proper",
+        "radiance",
         "rarbg",
         "remastered",
         "repack",
