@@ -110,6 +110,18 @@ class MovieOrganizer(FolderOrganizer):
         existing_name = (
             self.root_source.name if self.root_source is not None else None
         )
+        if existing_name is None:
+            for parent in source.parents:
+                if parent == self.root:
+                    break
+                if title_matches_directory(
+                    parent.name,
+                    query.title,
+                    query.year,
+                    is_tv=False,
+                ):
+                    existing_name = parent.name
+                    break
         movie_folder = organization_folder(
             query.title,
             query.year,

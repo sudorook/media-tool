@@ -843,6 +843,56 @@ class MovieFolderTests(CliHarness):
                 ],
             )
 
+    def test_offline_library_preserves_each_movie_id(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "library"
+            first = root / "First Movie (2020) [tmdbid-111]"
+            second = root / "Second Movie (2021) [tmdbid-222]"
+            first.mkdir(parents=True)
+            second.mkdir()
+            (first / "First.Movie.2020.mkv").write_bytes(b"first")
+            (first / "First.Movie.2020.en.srt").write_bytes(b"subtitle")
+            (second / "Second.Movie.2021.mkv").write_bytes(b"second")
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "movie"],
+            )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertFalse((root / "First Movie (2020)").exists())
+            self.assertFalse((root / "Second Movie (2021)").exists())
+            self.assertEqual(
+                sorted(path.name for path in first.iterdir()),
+                [
+                    "First Movie (2020) [tmdbid-111] - 1080p 2.0ch.mkv",
+                    "First Movie (2020) [tmdbid-111].en.srt",
+                ],
+            )
+            self.assertEqual(
+                [path.name for path in second.iterdir()],
+                ["Second Movie (2021) [tmdbid-222] - 1080p 2.0ch.mkv"],
+            )
+
+            second_run, second_stdout, second_stderr = self.run_cli(
+                root,
+                ["--type", "movie"],
+            )
+
+            self.assertEqual(second_run, 0, second_stderr)
+            self.assertIn("Nothing to rename", second_stdout)
+            self.assertEqual(
+                sorted(path.name for path in first.iterdir()),
+                [
+                    "First Movie (2020) [tmdbid-111] - 1080p 2.0ch.mkv",
+                    "First Movie (2020) [tmdbid-111].en.srt",
+                ],
+            )
+            self.assertEqual(
+                [path.name for path in second.iterdir()],
+                ["Second Movie (2021) [tmdbid-222] - 1080p 2.0ch.mkv"],
+            )
+
     def test_lookup_adds_tmdb_id_to_movie_folder(self) -> None:
         service = FakeMetadataLookupService(
             {"Movie (2020)": "Movie (2020)"},

@@ -140,6 +140,51 @@ class MovieDestinationTests(unittest.TestCase):
                 "- 1080p 2.0ch.en.srt",
             )
 
+    def test_library_tree_inherits_each_movie_parent_id_offline(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "library"
+            root.mkdir()
+            first_root = root / "First Movie (2020) [tmdbid-111]"
+            second_root = root / "Second Movie (2021) [tmdbid-222]"
+            first_root.mkdir()
+            second_root.mkdir()
+            first = first_root / "First.Movie.2020.mkv"
+            second = second_root / "Second.Movie.2021.mkv"
+            first.write_bytes(b"first")
+            second.write_bytes(b"second")
+            organizer = MovieOrganizer(root)
+            organizer.analyze((first, second))
+
+            first_video = organizer.destination(
+                first,
+                "First Movie (2020) - 1080p 2.0ch.mkv",
+            ).path
+            first_subtitle = organizer.destination(
+                first_root / "Subs" / "ENG.srt",
+                "First Movie (2020) - 1080p 2.0ch.en.srt",
+            ).path
+            second_video = organizer.destination(
+                second,
+                "Second Movie (2021) - 1080p 2.0ch.mkv",
+            ).path
+
+            self.assertEqual(
+                first_video,
+                first_root
+                / "First Movie (2020) [tmdbid-111] - 1080p 2.0ch.mkv",
+            )
+            self.assertEqual(
+                first_subtitle,
+                first_root
+                / "First Movie (2020) [tmdbid-111] "
+                "- 1080p 2.0ch.en.srt",
+            )
+            self.assertEqual(
+                second_video,
+                second_root
+                / "Second Movie (2021) [tmdbid-222] - 1080p 2.0ch.mkv",
+            )
+
     def test_companions_share_movie_folder(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
