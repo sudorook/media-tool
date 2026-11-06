@@ -15,31 +15,11 @@ from unittest.mock import patch
 from media_tool import (
     MediaInfo,
     MediaProbeError,
-    StreamDisposition,
-    StreamInfo,
     format_version_label,
     probe_media,
 )
 from media_tool.probe import _PROBE_ENTRIES, _PROBE_TIMEOUT_SECONDS
-
-
-def make_stream(
-    index: int,
-    codec_type: str,
-    *,
-    default: bool = False,
-    attached_pic: bool = False,
-    **values: object,
-) -> StreamInfo:
-    return StreamInfo(
-        index=index,
-        codec_type=codec_type,
-        disposition=StreamDisposition(
-            default=default,
-            attached_pic=attached_pic,
-        ),
-        **values,
-    )
+from tests.support import make_stream
 
 
 class ProbeMediaTests(unittest.TestCase):
@@ -306,6 +286,49 @@ class ProbeMediaTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(MediaProbeError, "no stream list"):
                 probe_media(Path("Movie.2020.mkv"))
+
+    def test_rejects_non_object_payload(self) -> None:
+        with self.assertRaisesRegex(MediaProbeError, "not an object"):
+            self.run_probe(["streams"])
+
+    def test_rejects_malformed_stream_entries(self) -> None:
+        with self.assertRaisesRegex(MediaProbeError, "not an object"):
+            self.run_probe({"streams": [[]]})
+        with self.assertRaisesRegex(MediaProbeError, "missing index or codec_type"):
+            self.run_probe({"streams": [{"index": 0}]})
+        with self.assertRaisesRegex(MediaProbeError, "invalid 'index'"):
+            self.run_probe(
+                {"streams": [{"index": "0", "codec_type": "video"}]}
+            )
+        with self.assertRaisesRegex(MediaProbeError, "invalid 'width'"):
+            self.run_probe(
+                {
+                    "streams": [
+                        {
+                            "index": 0,
+                            "codec_type": "video",
+                            "width": "1920",
+                        }
+                    ]
+                }
+            )
+
+    def test_rejects_malformed_chapters(self) -> None:
+        with self.assertRaisesRegex(MediaProbeError, "chapters is not a list"):
+            self.run_probe({"streams": [], "chapters": {}})
+        with self.assertRaisesRegex(MediaProbeError, "chapter 0 is not an object"):
+            self.run_probe({"streams": [], "chapters": [[]]})
+        with self.assertRaisesRegex(MediaProbeError, "invalid tags"):
+            self.run_probe(
+                {"streams": [], "chapters": [{"tags": []}]}
+            )
+        with self.assertRaisesRegex(MediaProbeError, "chapter start_time"):
+            self.run_probe(
+                {
+                    "streams": [],
+                    "chapters": [{"start_time": 1}],
+                }
+            )
 
 
 class VersionLabelTests(unittest.TestCase):

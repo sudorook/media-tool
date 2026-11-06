@@ -218,13 +218,13 @@ class TmdbTests(unittest.TestCase):
                 return {
                     "results": [
                         {
-                            "id": 90011,
+                            "id": 90004,
                             "title": "Example Movie",
                             "release_date": "1999-03-31",
                         }
                     ]
                 }
-            if path == "/3/movie/90011":
+            if path == "/3/movie/90004":
                 return {
                     "title": "Example Movie",
                     "release_date": "1999-03-31",
@@ -241,7 +241,7 @@ class TmdbTests(unittest.TestCase):
         matches = provider.search(query)
         result = provider.details(matches[0], query)
 
-        self.assertEqual(matches[0].identifier, "90011")
+        self.assertEqual(matches[0].identifier, "90004")
         self.assertEqual(matches[0].year, 1999)
         self.assertEqual(result.display_title, "Example Movie (1999)")
         search_url = http.get_json_calls[0][0]
@@ -800,8 +800,8 @@ class ServiceTests(unittest.TestCase):
     def test_retains_provider_identity_with_display_title(self) -> None:
         provider = FakeProvider(
             "tmdb",
-            matches=(ProviderMatch("tmdb", "90011", "Movie", 2020),),
-            result=LookupResult("tmdb", "90011", "movie", "Movie", 2020),
+            matches=(ProviderMatch("tmdb", "90004", "Movie", 2020),),
+            result=LookupResult("tmdb", "90004", "movie", "Movie", 2020),
         )
         service = LookupService(
             "movie",
@@ -811,7 +811,7 @@ class ServiceTests(unittest.TestCase):
 
         self.assertEqual(
             service.resolve_name("Movie (2020)"),
-            TitleMetadata("Movie (2020)", "tmdb", "90011"),
+            TitleMetadata("Movie (2020)", "tmdb", "90004"),
         )
 
     def test_dated_episode_first_title_reaches_provider(self) -> None:
@@ -1242,8 +1242,8 @@ class ServiceTests(unittest.TestCase):
 class WebFallbackTests(unittest.TestCase):
     TMDB_SEARCH = """
     <html><body>
-      <a href="/movie/90011">Example Movie (1999)</a>
-      <a href="/movie/90012">Example Movie Reloaded (2003)</a>
+      <a href="/movie/90004">Example Movie (1999)</a>
+      <a href="/movie/90005">Example Movie Reloaded (2003)</a>
     </body></html>
     """
     TMDB_SEARCH_WITH_DATES = """
@@ -1317,7 +1317,7 @@ class WebFallbackTests(unittest.TestCase):
             path = urllib.parse.urlsplit(url).path
             if path == "/search":
                 return self.TMDB_SEARCH
-            if path == "/movie/90011":
+            if path == "/movie/90004":
                 return self.TMDB_MOVIE
             raise AssertionError(path)
 
@@ -1325,7 +1325,7 @@ class WebFallbackTests(unittest.TestCase):
         provider = PublicPageProvider("tmdb", "movie", http=http)
         matches = provider.search(LookupQuery("movie", "Example Movie", year=1999))
 
-        self.assertEqual(matches[0].identifier, "90011")
+        self.assertEqual(matches[0].identifier, "90004")
         result = provider.details(matches[0], LookupQuery("movie", "Example Movie"))
 
         self.assertEqual(result.display_title, "Example Movie (1999)")

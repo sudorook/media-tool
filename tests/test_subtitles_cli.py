@@ -18,10 +18,12 @@ from pathlib import Path
 from typing import Sequence
 from unittest.mock import patch
 
+from media_tool.subtitles import EmbedOptions, EmbedPlan
 from media_tool.subtitles_cli import _parser
 from media_tool.subtitles_cli import main as subtitles_main
 
 MODULE = "media_tool.subtitles_cli"
+SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src"
 
 
 class AddSubtitlesCliTests(unittest.TestCase):
@@ -103,6 +105,12 @@ output.write_bytes(b"remuxed media")
     ) -> subprocess.CompletedProcess:
         environment = os.environ.copy()
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
+        python_path = environment.get("PYTHONPATH")
+        environment["PYTHONPATH"] = (
+            os.pathsep.join((str(SOURCE_ROOT), python_path))
+            if python_path
+            else str(SOURCE_ROOT)
+        )
         environment["PATH"] = f"{bin_dir}{os.pathsep}{environment.get('PATH', '')}"
         environment["FAKE_FFMPEG_LOG"] = str(log)
         if fail:
@@ -144,6 +152,8 @@ output.write_bytes(b"remuxed media")
             self.assertEqual(len(backups), 1)
             self.assertEqual((backups[0] / video.name).read_bytes(), b"old video")
             self.assertTrue((backups[0] / subtitle.name).exists())
+            self.assertIn("Backup: ", result.stdout)
+            self.assertIn(f"Backup: {backups[0].name}", result.stdout)
 
             command = json.loads(log.read_text(encoding="utf-8"))
             self.assertIn("language=eng", command)
@@ -354,6 +364,37 @@ output.write_bytes(b"remuxed media")
 
         self.assertEqual(raised.exception.code, 2)
         self.assertIn("invalid choice", stderr.getvalue())
+
+    def test_reports_plan_errors_without_running_ffmpeg(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            video.write_bytes(b"old")
+            plan = EmbedPlan(
+                video=video,
+                output=video,
+                output_container="mkv",
+                options=EmbedOptions(),
+                default_language=None,
+                sources=(),
+                existing_subtitle_count=0,
+                default_source_index=None,
+                errors=("unsupported subtitle stream",),
+            )
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with patch(
+                "media_tool.subtitles_cli.build_embed_plan",
+                return_value=plan,
+            ), patch(
+                "media_tool.subtitles_cli.execute_embed_plan"
+            ) as execute, redirect_stdout(stdout), redirect_stderr(stderr):
+                status = subtitles_main([str(video)])
+
+            self.assertEqual(status, 1)
+            self.assertIn("unsupported subtitle stream", stderr.getvalue())
+            execute.assert_not_called()
+            self.assertEqual(video.read_bytes(), b"old")
 
     def test_reports_path_resolution_failure(self) -> None:
         stdout = io.StringIO()

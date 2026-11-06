@@ -37,36 +37,21 @@ from media_tool.probe import (
     ChapterInfo,
     MediaInfo,
     MediaProbeError,
-    StreamDisposition,
     StreamInfo,
 )
+from tests.support import make_stream
 
 
-def make_stream(
-    index: int,
-    codec_type: str,
-    *,
-    codec_name: str | None = None,
-    language: str | None = None,
-    title: str | None = None,
-    mimetype: str | None = None,
-    filename: str | None = None,
-    default: bool = False,
-    attached_pic: bool = False,
-) -> StreamInfo:
-    return StreamInfo(
-        index=index,
-        codec_type=codec_type,
-        codec_name=codec_name,
-        language=language,
-        title=title,
-        mimetype=mimetype,
-        filename=filename,
-        disposition=StreamDisposition(
-            default=default,
-            attached_pic=attached_pic,
-        ),
-    )
+def option_value(command: list[str], option: str) -> str:
+    """Return the argument immediately following one FFmpeg option."""
+
+    return command[command.index(option) + 1]
+
+
+def option_pairs(command: list[str]) -> list[tuple[str, str]]:
+    """Return adjacent FFmpeg option/value pairs."""
+
+    return list(zip(command, command[1:]))
 
 
 def make_plan(
@@ -172,7 +157,9 @@ class PlanTests(unittest.TestCase):
 
 
 class TitleTests(unittest.TestCase):
-    def test_removes_static_encoder_branding(self) -> None:
+    def test_production_static_encoder_brand_tokens_are_removed(self) -> None:
+        # Production matcher tokens only: these names exercise the static
+        # denylist in metadata.py, not incidental media filenames.
         source = Path("Movie.2020.mkv")
         cases = (
             ("Main [Kametsu] Audio", "Main Audio"),
@@ -186,7 +173,9 @@ class TitleTests(unittest.TestCase):
             with self.subTest(title=title):
                 self.assertEqual(clean_track_title(title, source), expected)
 
-    def test_removes_titles_derived_from_the_source_filename(self) -> None:
+    def test_production_release_brand_tokens_from_source_are_removed(self) -> None:
+        # Production matcher tokens only: YIFY and SARTRE are dynamic
+        # denylist entries in metadata.py, not incidental media filenames.
         source = Path("Movie.2020.mkv")
         cases = (
             ("Movie.2020.1080p.BRRip.x264", ".x264"),
@@ -251,7 +240,7 @@ class CommandTests(unittest.TestCase):
                 title="Poster",
                 attached_pic=True,
             ),
-            make_stream(2, "audio", language="jpn", title="Main [Kametsu]"),
+            make_stream(2, "audio", language="jpn", title="Main Audio"),
             make_stream(3, "subtitle", language="eng", title="Signs"),
             make_stream(4, "data", title="Menu"),
             make_stream(5, "audio", title="Commentary"),
@@ -302,9 +291,9 @@ class CommandTests(unittest.TestCase):
                 "-metadata:s:a:0",
                 "language=jpn",
                 "-metadata:s:a:0",
-                "title=Main",
+                "title=Main Audio",
                 "-metadata:s:a:0",
-                "handler_name=Main",
+                "handler_name=Main Audio",
                 "-metadata:s:s:0",
                 "language=eng",
                 "-metadata:s:s:0",
@@ -347,24 +336,21 @@ class CommandTests(unittest.TestCase):
         command = build_strip_ffmpeg_command(plan)
 
         self.assertEqual(
-            command[-16:-4],
             [
-                "-metadata:s:t:0",
-                "filename=font.ttf",
-                "-metadata:s:t:0",
-                "mimetype=application/x-truetype-font",
-                "-metadata:s:t:1",
-                "filename=custom.otf",
-                "-metadata:s:t:1",
-                "mimetype=application/x-custom-font",
-                "-metadata:s:t:2",
-                "filename=attachment-3.bin",
-                "-metadata:s:t:2",
-                "mimetype=application/octet-stream",
+                pair
+                for pair in option_pairs(command)
+                if pair[0].startswith("-metadata:s:t:")
+            ],
+            [
+                ("-metadata:s:t:0", "filename=font.ttf"),
+                ("-metadata:s:t:0", "mimetype=application/x-truetype-font"),
+                ("-metadata:s:t:1", "filename=custom.otf"),
+                ("-metadata:s:t:1", "mimetype=application/x-custom-font"),
+                ("-metadata:s:t:2", "filename=attachment-3.bin"),
+                ("-metadata:s:t:2", "mimetype=application/octet-stream"),
             ],
         )
-        map_index = command.index("-map")
-        self.assertEqual(command[map_index : map_index + 2], ["-map", "0"])
+        self.assertIn(("-map", "0"), option_pairs(command))
 
     def test_preserves_chapter_titles_while_stripping_global_metadata(
         self,
@@ -380,20 +366,9 @@ class CommandTests(unittest.TestCase):
 
         command = build_strip_ffmpeg_command(plan)
 
-        self.assertIn(
-            ["-metadata:c:0", "title=Chapter One"],
-            [
-                command[index : index + 2]
-                for index in range(len(command) - 1)
-            ],
-        )
-        self.assertIn(
-            ["-metadata:c:1", "title=Chapter Two"],
-            [
-                command[index : index + 2]
-                for index in range(len(command) - 1)
-            ],
-        )
+        pairs = option_pairs(command)
+        self.assertIn(("-metadata:c:0", "title=Chapter One"), pairs)
+        self.assertIn(("-metadata:c:1", "title=Chapter Two"), pairs)
 
     def test_non_matroska_output_omits_attachment_mimetypes(self) -> None:
         source = Path("/media/Movie.2020.mp4")
@@ -430,20 +405,9 @@ class CommandTests(unittest.TestCase):
 
         command = build_strip_ffmpeg_command(plan)
 
-        self.assertIn(
-            ["-metadata:s:v:0", "title=Main Feature"],
-            [
-                command[index : index + 2]
-                for index in range(len(command) - 1)
-            ],
-        )
-        self.assertNotIn(
-            ["-metadata:s:v:1", "title=Poster"],
-            [
-                command[index : index + 2]
-                for index in range(len(command) - 1)
-            ],
-        )
+        pairs = option_pairs(command)
+        self.assertIn(("-metadata:s:v:0", "title=Main Feature"), pairs)
+        self.assertNotIn(("-metadata:s:v:1", "title=Poster"), pairs)
         self.assertIn("-map_metadata:s:v:1", command)
 
     def test_uses_source_as_default_destination(self) -> None:
@@ -453,7 +417,7 @@ class CommandTests(unittest.TestCase):
         command = build_strip_ffmpeg_command(plan)
 
         self.assertEqual(command[-2:], ["-y", "file:/media/Movie.2020.mp4"])
-        self.assertEqual(command[command.index("-f") + 1], "mp4")
+        self.assertEqual(option_value(command, "-f"), "mp4")
 
     def test_rejects_wrong_kind_for_command_builders(self) -> None:
         source = Path("/media/file")

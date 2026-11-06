@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import io
-import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -24,25 +23,13 @@ from media_tool.naming import (
     TitleMetadata,
 )
 from media_tool.rename_workflow import select_provider_match
+from tests.support import FakeLookupService as _FakeLookupService
+from tests.support import cli_io
 
 
-class FakeLookupService:
+class FakeLookupService(_FakeLookupService):
     def __init__(self, replacements=None, error=None) -> None:
-        self.replacements = replacements or {}
-        self.error = error
-        self.calls: list[str] = []
-
-    def resolve_title(self, title: str) -> str:
-        self.calls.append(title)
-        if self.error is not None:
-            raise self.error
-        try:
-            return self.replacements[title]
-        except KeyError as error:
-            raise AssertionError(f"unexpected lookup for {title!r}") from error
-
-    def resolve_name(self, title: str) -> TitleMetadata:
-        return TitleMetadata(self.resolve_title(title))
+        super().__init__(replacements, error, strict=True)
 
 
 class FakeMetadataLookupService(FakeLookupService):
@@ -71,11 +58,7 @@ class CliHarness(unittest.TestCase):
         cwd: Path | None = None,
         labeler: Callable[[Path], str] | None = None,
     ) -> tuple[int, str, str]:
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-        previous = Path.cwd()
-        os.chdir(cwd or root)
-        try:
+        with cli_io(cwd or root) as (stdout, stderr):
             with patch(
                 "media_tool.rename_workflow.movie_version_label",
                 side_effect=labeler or (lambda path: "1080p 2.0ch"),
@@ -86,13 +69,11 @@ class CliHarness(unittest.TestCase):
             ) as create, patch(
                 "builtins.input",
                 side_effect=answers or ["y"],
-            ) as confirm, redirect_stdout(stdout), redirect_stderr(stderr):
+            ) as confirm:
                 self.create = create
                 self.labeler = label
                 self.confirm = confirm
                 status = main(arguments)
-        finally:
-            os.chdir(previous)
         return status, stdout.getvalue(), stderr.getvalue()
 
 

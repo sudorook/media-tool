@@ -18,8 +18,6 @@ from media_tool import (
     EmbedOptions,
     EmbedPlan,
     MediaInfo,
-    StreamDisposition,
-    StreamInfo,
     SubtitleExecutionError,
     SubtitleSource,
     build_embed_plan,
@@ -36,23 +34,29 @@ from media_tool.subtitles import (
     _temporary_output_path,
     _unique_backup_directory,
 )
+from tests.support import make_stream
 
 
-def make_stream(
-    index: int,
-    codec_type: str,
-    *,
-    codec_name: str | None = None,
-    language: str | None = None,
-    default: bool = False,
-) -> StreamInfo:
-    return StreamInfo(
-        index=index,
-        codec_type=codec_type,
-        codec_name=codec_name,
-        language=language,
-        disposition=StreamDisposition(default=default),
-    )
+def option_value(command: list[str], option: str) -> str:
+    """Return the argument immediately following one FFmpeg option."""
+
+    return command[command.index(option) + 1]
+
+
+def option_pairs(command: list[str]) -> list[tuple[str, str]]:
+    """Return adjacent FFmpeg option/value pairs."""
+
+    return list(zip(command, command[1:]))
+
+
+def input_arguments(command: list[str]) -> list[str]:
+    """Return the values of all FFmpeg input options."""
+
+    return [
+        value
+        for option, value in option_pairs(command)
+        if option == "-i"
+    ]
 
 
 def video_info(*subtitle_codecs: str) -> MediaInfo:
@@ -455,7 +459,7 @@ class PlanningTests(unittest.TestCase):
             self.assertEqual(plan.sources[0].codec_name, "subrip")
             command = build_ffmpeg_command(plan)
             self.assertIn("-c:s:0", command)
-            self.assertEqual(command[command.index("-c:s:0") + 1], "mov_text")
+            self.assertEqual(option_value(command, "-c:s:0"), "mov_text")
 
     def test_explicit_mkv_converts_existing_mov_text(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -479,8 +483,8 @@ class PlanningTests(unittest.TestCase):
             self.assertEqual(plan.output.suffix, ".mkv")
             self.assertEqual(plan.existing_subtitle_codecs, ("mov_text",))
             command = build_ffmpeg_command(plan)
-            self.assertEqual(command[command.index("-c:s:0") + 1], "subrip")
-            self.assertEqual(command[command.index("-c:s:1") + 1], "copy")
+            self.assertEqual(option_value(command, "-c:s:0"), "subrip")
+            self.assertEqual(option_value(command, "-c:s:1"), "copy")
 
     def test_vobsub_preserves_stream_languages_and_default(self) -> None:
         languages = ("da", "nl", "en", "fi", "fr", "de", "no", "pt", "ru", "es")
@@ -548,16 +552,13 @@ class PlanningTests(unittest.TestCase):
                 zip(expected_codes, expected_titles)
             ):
                 self.assertEqual(
-                    command[command.index(f"-metadata:s:s:{index}") + 1],
+                    option_value(command, f"-metadata:s:s:{index}"),
                     f"language={code}",
                 )
                 self.assertIn(f"handler_name={title}", command)
-            pairs = [
-                command[index : index + 2]
-                for index in range(len(command) - 1)
-            ]
-            self.assertIn(["-disposition:s:2", "+default"], pairs)
-            self.assertNotIn(["-disposition:s:0", "+default"], pairs)
+            pairs = option_pairs(command)
+            self.assertIn(("-disposition:s:2", "+default"), pairs)
+            self.assertNotIn(("-disposition:s:0", "+default"), pairs)
 
     def test_vobsub_without_english_has_no_automatic_default(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -611,19 +612,16 @@ class PlanningTests(unittest.TestCase):
             )
             command = build_ffmpeg_command(plan)
             self.assertEqual(
-                command[command.index("-metadata:s:s:0") + 1],
+                option_value(command, "-metadata:s:s:0"),
                 "language=dan",
             )
             self.assertEqual(
-                command[command.index("-metadata:s:s:1") + 1],
+                option_value(command, "-metadata:s:s:1"),
                 "language=eng",
             )
-            pairs = [
-                command[index : index + 2]
-                for index in range(len(command) - 1)
-            ]
-            self.assertIn(["-disposition:s:1", "+default"], pairs)
-            self.assertNotIn(["-disposition:s:0", "+default"], pairs)
+            pairs = option_pairs(command)
+            self.assertIn(("-disposition:s:1", "+default"), pairs)
+            self.assertNotIn(("-disposition:s:0", "+default"), pairs)
 
     def test_vobsub_automatically_converts_existing_mov_text(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -646,9 +644,9 @@ class PlanningTests(unittest.TestCase):
             self.assertTrue(plan.sources[0].is_image)
             self.assertEqual(plan.existing_subtitle_codecs, ("mov_text",))
             command = build_ffmpeg_command(plan)
-            self.assertEqual(command[command.index("-c:s:0") + 1], "subrip")
-            self.assertEqual(command[command.index("-c:s:1") + 1], "copy")
-            self.assertEqual(command[command.index("-c:s:2") + 1], "copy")
+            self.assertEqual(option_value(command, "-c:s:0"), "subrip")
+            self.assertEqual(option_value(command, "-c:s:1"), "copy")
+            self.assertEqual(option_value(command, "-c:s:2"), "copy")
 
     def test_image_subtitle_forces_matroska(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -694,7 +692,7 @@ class PlanningTests(unittest.TestCase):
             self.assertEqual(plan.output.name, "Movie.mkv")
             command = build_ffmpeg_command(plan)
             self.assertIn("-fflags", command)
-            self.assertEqual(command[command.index("-fflags") + 1], "+genpts")
+            self.assertEqual(option_value(command, "-fflags"), "+genpts")
 
     def test_mp4_rejects_incompatible_existing_subtitles(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -833,11 +831,14 @@ class CommandTests(unittest.TestCase):
 
             command = build_ffmpeg_command(plan)
 
-            self.assertEqual(command[5:9], ["-i", f"file:{index}", "-i", f"file:{subtitle}"])
+            self.assertEqual(
+                input_arguments(command)[1:],
+                [f"file:{index}", f"file:{subtitle}"],
+            )
             self.assertIn("1:s", command)
             self.assertIn("-c:s:0", command)
             self.assertIn("-c:s:1", command)
-            self.assertEqual(command[command.index("-c:s:0") + 1], "copy")
+            self.assertEqual(option_value(command, "-c:s:0"), "copy")
             self.assertIn("language=eng", command)
 
     def test_force_replaces_existing_subtitles(self) -> None:
@@ -880,11 +881,8 @@ class CommandTests(unittest.TestCase):
             command = build_ffmpeg_command(plan)
 
             self.assertIn(
-                ["-disposition:s:0", "-default"],
-                [
-                    command[index : index + 2]
-                    for index in range(len(command) - 1)
-                ],
+                ("-disposition:s:0", "-default"),
+                option_pairs(command),
             )
             self.assertIn("+default", command)
             self.assertIn("language=eng", command)
@@ -992,6 +990,8 @@ Paris, Example Name
         self.assertEqual(clean_subtitle_text(source, ".srt"), "")
 
     def test_removes_each_direct_credit_category(self) -> None:
+        # OpenSubtitles is a production matcher token in subtitles.py, not
+        # an incidental subtitle-site fixture.
         cases = {
             "ad phrase": "Advertise your product or brand here",
             "credit prefix": "Subtitles by Example Translator",
@@ -1012,6 +1012,8 @@ Paris, Example Name
                 self.assertEqual(clean_subtitle_text(source, ".srt"), "")
 
     def test_ambiguous_dialogue_is_preserved(self) -> None:
+        # OpenSubtitles is a production matcher token in subtitles.py; this
+        # verifies a brand mention inside dialogue is not removed.
         lines = (
             "Subtitles are ready.",
             "Sync is off.",
@@ -1075,7 +1077,9 @@ Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,Allons-y.
         self.assertIn("Allons-y.", cleaned)
         self.assertEqual(clean_subtitle_text(cleaned, ".ass"), cleaned)
 
-    def test_vtt_style_and_ads_are_removed(self) -> None:
+    def test_vtt_style_and_production_brand_token_are_removed(self) -> None:
+        # Production matcher token only: tvsubtitles.net is a subtitle-site
+        # brand removed by subtitles.py, not an incidental site fixture.
         source = """WEBVTT
 
 STYLE

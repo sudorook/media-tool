@@ -25,6 +25,7 @@ from media_tool.naming import (
 )
 
 MODULE = "media_tool.cli"
+SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src"
 
 
 class VidnameCleanupCliTests(unittest.TestCase):
@@ -38,6 +39,12 @@ class VidnameCleanupCliTests(unittest.TestCase):
     ) -> subprocess.CompletedProcess:
         environment = os.environ.copy()
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
+        python_path = environment.get("PYTHONPATH")
+        environment["PYTHONPATH"] = (
+            os.pathsep.join((str(SOURCE_ROOT), python_path))
+            if python_path
+            else str(SOURCE_ROOT)
+        )
         if extra_path is not None:
             environment["PATH"] = (
                 f"{extra_path}{os.pathsep}{environment.get('PATH', '')}"
@@ -95,6 +102,19 @@ class VidnameCleanupCliTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn("--type", result.stderr)
             self.assertTrue(source.exists())
+
+    def test_reports_missing_target_as_planning_error(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            result = self.run_cleanup(
+                root,
+                "y",
+                args=("--type", "movie", "missing"),
+            )
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("cannot resolve target", result.stderr)
 
     def test_tv_mode_does_not_probe(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

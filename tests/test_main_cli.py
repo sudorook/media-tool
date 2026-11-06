@@ -11,10 +11,25 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import Mock, patch
 
-from media_tool.main import main
+from media_tool.cli import main as rename_main
+from media_tool.main import _COMMANDS, main
+from media_tool.metadata_cli import main as strip_main
+from media_tool.prepare_cli import main as prepare_main
+from media_tool.subtitles_cli import main as subtitles_main
 
 
 class DispatchTests(unittest.TestCase):
+    def test_command_table_uses_real_entry_points(self) -> None:
+        self.assertEqual(
+            _COMMANDS,
+            {
+                "prepare": prepare_main,
+                "rename": rename_main,
+                "strip": strip_main,
+                "subtitles": subtitles_main,
+            },
+        )
+
     def test_dispatches_prepare(self) -> None:
         handler = Mock(return_value=9)
         with patch.dict("media_tool.main._COMMANDS", {"prepare": handler}):

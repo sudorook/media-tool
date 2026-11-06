@@ -393,17 +393,18 @@ class FilenameNormalizationTests(unittest.TestCase):
         self.assert_normalizes("Movie.2020.en.mkv", "Movie (2020).mkv")
         self.assert_normalizes("Movie.2020.EN.1080p.mkv", "Movie (2020).mkv")
         self.assert_normalizes("Movie.2020.ENG.mkv", "Movie (2020).mkv")
+        # Title-case language token, not a reference to a specific series.
         self.assert_normalizes("The.English.mkv", "The English.mkv")
 
     def test_title_case_language_words_are_preserved(self) -> None:
         self.assert_normalizes(
-            "Example Series S04E09 Example Rider Takes the Bus.mkv",
-            "Example Series S04E09 Example Rider Takes the Bus.mkv",
+            "Example.Show.S04E09.Example.Rider.Takes.the.Bus.mkv",
+            "Example Show S04E09 Example Rider Takes the Bus.mkv",
             is_tv=True,
         )
         self.assert_normalizes(
-            "Example.Series.S04E09.Example.Rider.Takes.the.Bus.mkv",
-            "Example Series S04E09 Example Rider Takes the Bus.mkv",
+            "Example.Show.S04E09.Example.Rider.Takes.the.Bus.mkv",
+            "Example Show S04E09 Example Rider Takes the Bus.mkv",
             is_tv=True,
         )
         self.assert_normalizes(
@@ -415,6 +416,8 @@ class FilenameNormalizationTests(unittest.TestCase):
     def test_episode_titles_that_look_like_edition_tags_are_preserved(
         self,
     ) -> None:
+        # Production matcher tokens only: Silence and Radiance are edition
+        # tags in naming.py; this verifies title context preserves them.
         cases = {
             "Show.S01E01.Extended.Family.1080p.mkv": (
                 "Show S01E01 Extended Family.mkv"
@@ -547,14 +550,14 @@ class FilenameNormalizationTests(unittest.TestCase):
             "Episode 01.mkv",
             is_tv=True,
             episode_context=EpisodeContext(
-                title="Example Mystery (1969)",
+                title="Example Horror (1969)",
                 season=3,
             ),
         )
         assert normalized is not None
         self.assertEqual(
             normalized.name,
-            "Example Mystery (1969) S03E01.mkv",
+            "Example Horror (1969) S03E01.mkv",
         )
 
         bare = normalize_filename_details(
@@ -610,7 +613,9 @@ class FilenameNormalizationTests(unittest.TestCase):
             "Example Crime (1967).mkv",
         )
 
-    def test_title_words_are_not_release_tags(self) -> None:
+    def test_production_tag_tokens_can_be_title_words(self) -> None:
+        # Production matcher tokens only: Silence, Japanese, Radiance, and NF
+        # are edition/source tags in naming.py, not incidental media titles.
         self.assert_normalizes("Silence.2016.mkv", "Silence (2016).mkv")
         self.assert_normalizes("Japanese.2010.mkv", "Japanese (2010).mkv")
         self.assert_normalizes("Radiance.2020.mkv", "Radiance (2020).mkv")
@@ -624,6 +629,10 @@ class FilenameNormalizationTests(unittest.TestCase):
         self.assert_normalizes(
             "The.NF.Story.2020.mkv", "The NF Story (2020).mkv"
         )
+
+    def test_production_leading_group_token_is_removed(self) -> None:
+        # Matcher token only: YTS is a production denylist entry in
+        # `_LEADING_RELEASE_GROUPS`, not an incidental media filename.
         self.assert_normalizes("[YTS].Movie.2020.mkv", "Movie (2020).mkv")
 
     def test_external_track_flags_are_preserved(self) -> None:
@@ -1211,7 +1220,7 @@ class RenamePlanTests(unittest.TestCase):
 
             def lookup(title: str) -> str:
                 calls.append(title)
-                return "Example Mystery (1969) S03E01"
+                return "Example Horror (1969) S03E01"
 
             plan = build_rename_plan(
                 root,
@@ -1219,22 +1228,22 @@ class RenamePlanTests(unittest.TestCase):
                 sources=(video, english, portuguese),
                 title_lookup=lookup,
                 context_fallback=lambda _: EpisodeContext(
-                    title="Example Mystery (1969)",
+                    title="Example Horror (1969)",
                     season=3,
                 ),
             )
 
             self.assertFalse(plan.errors)
-            self.assertEqual(calls, ["Example Mystery (1969) S03E01"])
+            self.assertEqual(calls, ["Example Horror (1969) S03E01"])
             self.assertEqual(
                 {
                     operation.destination.name
                     for operation in plan.operations
                 },
                 {
-                    "Example Mystery (1969) S03E01.mkv",
-                    "Example Mystery (1969) S03E01.en.srt",
-                    "Example Mystery (1969) S03E01.pt.srt",
+                    "Example Horror (1969) S03E01.mkv",
+                    "Example Horror (1969) S03E01.en.srt",
+                    "Example Horror (1969) S03E01.pt.srt",
                 },
             )
 

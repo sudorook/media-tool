@@ -13,7 +13,13 @@ python3Packages.buildPythonApplication {
     root = ./.;
     fileset = lib.fileset.unions [
       ./pyproject.toml
+      ./README.md
+      ./LICENSES
       ./src
+      ./tests/__init__.py
+      ./tests/support.py
+      ./tests/test_debugging.py
+      ./tests/test_ffmpeg.py
       ./tests/test_integration.py
       ./tests/test_lookup.py
       ./tests/test_lookup_cli.py
@@ -27,6 +33,7 @@ python3Packages.buildPythonApplication {
       ./tests/test_prepare_cli.py
       ./tests/test_prepare_transaction.py
       ./tests/test_probe.py
+      ./tests/test_rename_workflow.py
       ./tests/test_subtitles.py
       ./tests/test_subtitles_cli.py
       ./tests/test_tvshow.py
@@ -55,5 +62,9 @@ python3Packages.buildPythonApplication {
     python -m unittest discover -s tests -p 'test_*.py'
   '';
 
-  meta.mainProgram = "media-tool";
+  meta = {
+    description = "Normalize media filenames for Kodi and Jellyfin";
+    license = lib.licenses.gpl3Plus;
+    mainProgram = "media-tool";
+  };
 }

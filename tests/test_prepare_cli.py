@@ -13,31 +13,39 @@ import tempfile
 import unittest
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Callable
 from unittest.mock import patch
 
 from media_tool import debugging
 from media_tool.lookup import LookupCancelled
 from media_tool.prepare_cli import _embed_subtitles, _strip, main
-from media_tool.metadata import MetadataExecutionError
+from media_tool.metadata import (
+    MetadataExecutionError,
+    StripOptions,
+    StripPlan,
+)
 from media_tool.naming import (
     RenameOperation,
     RenamePlan,
-    TitleMetadata,
 )
 from media_tool.probe import MediaInfo, StreamInfo
 from media_tool.subtitles import (
+    EmbedOptions,
     EmbedPlan,
     EmbedResult,
     SubtitleSource,
     build_ffmpeg_command,
 )
+from tests.support import (
+    FakeLookupService as _FakeLookupService,
+    cli_io,
+    embed_result,
+)
 
 _DEFAULT = object()
 
 
-class FakeLookupService:
+class FakeLookupService(_FakeLookupService):
     def __init__(
         self,
         replacements=None,
@@ -45,23 +53,12 @@ class FakeLookupService:
         provider=None,
         identifier=None,
     ) -> None:
-        self.replacements = replacements or {}
-        self.error = error
-        self.provider = provider
-        self.identifier = identifier
-        self.calls: list[str] = []
-
-    def resolve_title(self, title: str) -> str:
-        self.calls.append(title)
-        if self.error is not None:
-            raise self.error
-        return self.replacements.get(title, title)
-
-    def resolve_name(self, title: str) -> TitleMetadata:
-        return TitleMetadata(
-            self.resolve_title(title),
-            self.provider,
-            self.identifier,
+        super().__init__(
+            replacements,
+            error,
+            provider,
+            identifier,
+            strict=False,
         )
 
 
@@ -80,11 +77,7 @@ class PrepareHarness(unittest.TestCase):
         actual_embed: bool = False,
         labeler: Callable[[Path], str] | None = None,
     ) -> tuple[int, str, str]:
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-        previous = Path.cwd()
-        os.chdir(cwd or root)
-        try:
+        with cli_io(cwd or root) as (stdout, stderr):
             with ExitStack() as stack:
                 self.strip = stack.enter_context(
                     patch(
@@ -122,10 +115,7 @@ class PrepareHarness(unittest.TestCase):
                         side_effect=answers or ["y"],
                     )
                 )
-                with redirect_stdout(stdout), redirect_stderr(stderr):
-                    status = main(arguments)
-        finally:
-            os.chdir(previous)
+                status = main(arguments)
         return status, stdout.getvalue(), stderr.getvalue()
 
 
@@ -494,12 +484,9 @@ class MoviePrepareTests(PrepareHarness):
                     streams=(StreamInfo(index=0, codec_type="video"),)
                 )
 
-            def execute(plan: EmbedPlan) -> SimpleNamespace:
+            def execute(plan: EmbedPlan) -> EmbedResult:
                 plans.append(plan)
-                return SimpleNamespace(
-                    output=plan.output,
-                    backup_dir=plan.video.parent / "backup",
-                )
+                return embed_result(plan)
 
             with patch(
                 "media_tool.subtitles.probe_media",
@@ -586,12 +573,9 @@ class MoviePrepareTests(PrepareHarness):
                     streams=(StreamInfo(index=0, codec_type="video"),)
                 )
 
-            def execute(plan: EmbedPlan) -> SimpleNamespace:
+            def execute(plan: EmbedPlan) -> EmbedResult:
                 plans.append(plan)
-                return SimpleNamespace(
-                    output=plan.output,
-                    backup_dir=plan.video.parent / "backup",
-                )
+                return embed_result(plan)
 
             with patch(
                 "media_tool.subtitles.probe_media",
@@ -677,13 +661,10 @@ class MoviePrepareTests(PrepareHarness):
                     )
                 )
 
-            def execute(plan: EmbedPlan) -> SimpleNamespace:
+            def execute(plan: EmbedPlan) -> EmbedResult:
                 plans.append(plan)
                 commands.append(build_ffmpeg_command(plan))
-                return SimpleNamespace(
-                    output=plan.output,
-                    backup_dir=plan.video.parent / "backup",
-                )
+                return embed_result(plan)
 
             with patch(
                 "media_tool.subtitles.probe_media",
@@ -711,6 +692,8 @@ class MoviePrepareTests(PrepareHarness):
             self.assertEqual(command[command.index("-c:s:1") + 1], "copy")
 
     def test_movie_lookup_removes_radiance_release_label(self) -> None:
+        # Production matcher token only: Radiance is an edition tag in
+        # naming.py, not an incidental release name.
         service = FakeLookupService(
             {
                 "Example Crime (1967)": (
@@ -830,12 +813,9 @@ class SubtitleFlowTests(PrepareHarness):
 
             plans: list[EmbedPlan] = []
 
-            def execute(plan: EmbedPlan) -> SimpleNamespace:
+            def execute(plan: EmbedPlan) -> EmbedResult:
                 plans.append(plan)
-                return SimpleNamespace(
-                    output=plan.output,
-                    backup_dir=plan.video.parent / "backup",
-                )
+                return embed_result(plan)
 
             with patch(
                 "media_tool.subtitles.probe_media",
@@ -873,12 +853,9 @@ class SubtitleFlowTests(PrepareHarness):
             subtitle.write_bytes(b"subtitle")
             plans: list[EmbedPlan] = []
 
-            def execute(plan: EmbedPlan) -> SimpleNamespace:
+            def execute(plan: EmbedPlan) -> EmbedResult:
                 plans.append(plan)
-                return SimpleNamespace(
-                    output=plan.output,
-                    backup_dir=plan.video.parent / "backup",
-                )
+                return embed_result(plan)
 
             with patch(
                 "media_tool.subtitles.probe_media",
@@ -922,12 +899,9 @@ class SubtitleFlowTests(PrepareHarness):
                 (episode_dir / f"{episode} POR.srt").write_bytes(b"subtitle")
             plans: list[EmbedPlan] = []
 
-            def execute(plan: EmbedPlan) -> SimpleNamespace:
+            def execute(plan: EmbedPlan) -> EmbedResult:
                 plans.append(plan)
-                return SimpleNamespace(
-                    output=plan.output,
-                    backup_dir=plan.video.parent / "backup",
-                )
+                return embed_result(plan)
 
             with patch(
                 "media_tool.subtitles.probe_media",
@@ -962,7 +936,7 @@ class SubtitleFlowTests(PrepareHarness):
             canonical = parent / "Example Mystery (1969) [tmdbid-123]"
             self.assertEqual(len(plans), 2)
             for plan in plans:
-                episode = plan.video.name.split("E", 1)[1].split(".", 1)[0]
+                episode = plan.video.name.rsplit("E", 1)[1].split(".", 1)[0]
                 self.assertEqual(
                     plan.video.parent,
                     canonical / "Season 3",
@@ -997,12 +971,9 @@ class SubtitleFlowTests(PrepareHarness):
             )
             plans: list[EmbedPlan] = []
 
-            def execute(plan: EmbedPlan) -> SimpleNamespace:
+            def execute(plan: EmbedPlan) -> EmbedResult:
                 plans.append(plan)
-                return SimpleNamespace(
-                    output=plan.output,
-                    backup_dir=plan.video.parent / "backup",
-                )
+                return embed_result(plan)
 
             with patch(
                 "media_tool.subtitles.probe_media",
@@ -1064,12 +1035,9 @@ class SubtitleFlowTests(PrepareHarness):
             )
             plans: list[EmbedPlan] = []
 
-            def execute(plan: EmbedPlan) -> SimpleNamespace:
+            def execute(plan: EmbedPlan) -> EmbedResult:
                 plans.append(plan)
-                return SimpleNamespace(
-                    output=plan.output,
-                    backup_dir=plan.video.parent / "backup",
-                )
+                return embed_result(plan)
 
             with patch(
                 "media_tool.subtitles.probe_media",
@@ -1117,12 +1085,9 @@ class SubtitleFlowTests(PrepareHarness):
 
             plans: list[EmbedPlan] = []
 
-            def execute(plan: EmbedPlan) -> SimpleNamespace:
+            def execute(plan: EmbedPlan) -> EmbedResult:
                 plans.append(plan)
-                return SimpleNamespace(
-                    output=plan.output,
-                    backup_dir=plan.video.parent / "backup",
-                )
+                return embed_result(plan)
 
             with patch(
                 "media_tool.subtitles.probe_media",
@@ -1181,12 +1146,9 @@ class SubtitleFlowTests(PrepareHarness):
             )
             plans: list[EmbedPlan] = []
 
-            def execute(plan: EmbedPlan) -> SimpleNamespace:
+            def execute(plan: EmbedPlan) -> EmbedResult:
                 plans.append(plan)
-                return SimpleNamespace(
-                    output=plan.output,
-                    backup_dir=plan.video.parent / "backup",
-                )
+                return embed_result(plan)
 
             with patch(
                 "media_tool.subtitles.probe_media",
@@ -1232,12 +1194,9 @@ class SubtitleFlowTests(PrepareHarness):
 
             plans: list[EmbedPlan] = []
 
-            def execute(plan: EmbedPlan) -> SimpleNamespace:
+            def execute(plan: EmbedPlan) -> EmbedResult:
                 plans.append(plan)
-                return SimpleNamespace(
-                    output=plan.output,
-                    backup_dir=plan.video.parent / "backup",
-                )
+                return embed_result(plan)
 
             with patch(
                 "media_tool.subtitles.probe_media",
@@ -1277,13 +1236,15 @@ class SubtitleFlowTests(PrepareHarness):
             for name in ("Show s01e01.mkv", "Show s01e02.mkv"):
                 (root / name).write_bytes(b"")
 
-            empty_plan = SimpleNamespace(
+            empty_plan = EmbedPlan(
+                video=root / "unused.mkv",
+                output=root / "unused.mkv",
+                output_container="mkv",
+                options=EmbedOptions(force=False),
+                default_language=None,
                 sources=(),
-                warnings=(),
-                errors=(),
-                options=SimpleNamespace(force=False),
-                video=Path("unused"),
-                output=Path("unused"),
+                existing_subtitle_count=0,
+                default_source_index=None,
             )
             with patch(
                 "media_tool.prepare_cli.build_embed_plan",
@@ -1341,9 +1302,16 @@ class FailureTests(PrepareHarness):
         video = Path("/tmp/Movie.mkv")
         backup = Path("/tmp/Movie.mkv_20260101-000000.bak")
         stderr = io.StringIO()
+        strip_plan = StripPlan(
+            source=video,
+            kind="video",
+            output_format="matroska",
+            streams=(),
+            options=StripOptions(keep=False),
+        )
         with patch(
             "media_tool.prepare_cli.build_strip_plan",
-            return_value=SimpleNamespace(),
+            return_value=strip_plan,
         ), patch(
             "media_tool.prepare_cli.execute_strip_plan",
             side_effect=MetadataExecutionError(
@@ -1373,7 +1341,7 @@ class FailureTests(PrepareHarness):
             video=video,
             output=video,
             output_container=".mkv",
-            options=SimpleNamespace(force=False, no_default=False),
+            options=EmbedOptions(force=False, no_default=False),
             default_language=None,
             sources=(source,),
             existing_subtitle_count=0,

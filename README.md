@@ -96,3 +96,23 @@ options:
   --backup              retain the original video and subtitles as a backup
   --debug               enable debug logging and preserve failed outputs
 ```
+
+## Entry points
+
+The package installs four console commands:
+
+- `media-tool`: unified dispatcher for the `prepare`, `rename`, `strip`, and
+  `subtitles` subcommands.
+- `vidname-cleanup`: normalize filenames in place.
+- `strip-metadata`: remove metadata while preserving media streams.
+- `add-subtitles`: embed companion subtitle files into a video.
+
+## License
+
+This project is licensed under the GNU General Public License, version 3 or
+later. See [LICENSES/GPL-3.0-or-later.txt](LICENSES/GPL-3.0-or-later.txt) for
+the full license text.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE.

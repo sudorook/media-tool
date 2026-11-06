@@ -393,9 +393,9 @@ class MovieRootTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             sources = (
-                root / "Example Flight ｜ DRAMA ｜ PART ONE [ExAmPlE0014].mkv",
-                root / "Example Flight ｜ DRAMA ｜ PART TWO [ExAmPlE0015].mkv",
-                root / "Example Star ｜ WAR MOVIE ｜ FULL MOVIE [ExAmPlE0019].mkv",
+                root / "Example Flight ｜ DRAMA ｜ PART ONE [ExAmPlE0004].mkv",
+                root / "Example Flight ｜ DRAMA ｜ PART TWO [ExAmPlE0003].mkv",
+                root / "Example Star ｜ WAR MOVIE ｜ FULL MOVIE [ExAmPlE0002].mkv",
                 root
                 / (
                     "Example Star ｜ WAR MOVIE ｜ ENGLISH DUBBING "

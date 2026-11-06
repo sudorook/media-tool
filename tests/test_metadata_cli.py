@@ -6,9 +6,7 @@
 
 from __future__ import annotations
 
-import io
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -20,6 +18,7 @@ from media_tool import (
     StripResult,
 )
 from media_tool.metadata_cli import main
+from tests.support import cli_io
 
 
 def make_plan(*, keep: bool = False) -> StripPlan:
@@ -42,23 +41,22 @@ class MetadataCliTests(unittest.TestCase):
         build_error: Exception | None = None,
         execute_error: Exception | None = None,
     ) -> tuple[int, str, str]:
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-        with patch(
-            "media_tool.metadata_cli.build_strip_plan",
-            return_value=plan or make_plan(),
-            side_effect=build_error,
-        ) as build, patch(
-            "media_tool.metadata_cli.execute_strip_plan",
-            return_value=result
-            or StripResult(
-                output=Path("/media/Movie.mkv"),
-                backup_path=None,
-                command=("ffmpeg",),
-            ),
-            side_effect=execute_error,
-        ) as execute, redirect_stdout(stdout), redirect_stderr(stderr):
-            status = main(arguments)
+        with cli_io(Path.cwd()) as (stdout, stderr):
+            with patch(
+                "media_tool.metadata_cli.build_strip_plan",
+                return_value=plan or make_plan(),
+                side_effect=build_error,
+            ) as build, patch(
+                "media_tool.metadata_cli.execute_strip_plan",
+                return_value=result
+                or StripResult(
+                    output=Path("/media/Movie.mkv"),
+                    backup_path=None,
+                    command=("ffmpeg",),
+                ),
+                side_effect=execute_error,
+            ) as execute:
+                status = main(arguments)
         self.build = build
         self.execute = execute
         return status, stdout.getvalue(), stderr.getvalue()
