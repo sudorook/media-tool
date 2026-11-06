@@ -934,12 +934,21 @@ def cleanup_title(
         ),
         None,
     )
+    bracketed_year_index = next(
+        (
+            index
+            for index, token in enumerate(tokens)
+            if _is_bracket(token) and _is_year_text(token.text[1:-1])
+        ),
+        None,
+    )
     upload_year_index = (
         None if is_tv else _upload_year_index(value, tokens)
     )
     if upload_year_index is not None:
         parenthetical_year_index = None
         plain_year_index = upload_year_index
+        bracketed_year_index = None
     episode_index = next(
         (
             index
@@ -961,6 +970,15 @@ def cleanup_title(
         if parenthetical_year_index is not None
         else plain_year_index
     )
+    if parenthetical_year_index is None and (
+        plain_year_index is None
+        or (
+            bracketed_year_index is not None
+            and bracketed_year_index < plain_year_index
+        )
+    ):
+        year_format_index = bracketed_year_index
+        first_year_index = bracketed_year_index
     anchor_candidates = [
         index + 1
         for index in (first_year_index, episode_index)
@@ -1017,7 +1035,14 @@ def cleanup_title(
     for index, token in enumerate(kept):
         if index in dropped:
             continue
-        if _is_bracket(token):
+        if index == year_format_index:
+            year_text = (
+                token.text[1:-1].strip()
+                if _is_bracket(token)
+                else token.text
+            )
+            text = f"({year_text})"
+        elif _is_bracket(token):
             if anchor_end and index >= anchor_end:
                 continue
             text = token.text
@@ -1030,8 +1055,6 @@ def cleanup_title(
             ):
                 continue
             text = token.text
-        elif index == year_format_index:
-            text = f"({token.text})"
         elif (episode := _parse_episode(token.text)) is not None:
             text = f"S{episode[0]:02d}E{episode[1]:02d}"
         elif index == seasonless_episode_index:

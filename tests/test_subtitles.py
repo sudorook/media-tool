@@ -43,12 +43,14 @@ def make_stream(
     codec_type: str,
     *,
     codec_name: str | None = None,
+    language: str | None = None,
     default: bool = False,
 ) -> StreamInfo:
     return StreamInfo(
         index=index,
         codec_type=codec_type,
         codec_name=codec_name,
+        language=language,
         disposition=StreamDisposition(default=default),
     )
 
@@ -65,11 +67,22 @@ def video_info(*subtitle_codecs: str) -> MediaInfo:
     return MediaInfo(streams=tuple(streams))
 
 
-def subtitle_info(codec: str, count: int = 1) -> MediaInfo:
+def subtitle_info(
+    codec: str,
+    count: int = 1,
+    *,
+    languages: tuple[str | None, ...] | None = None,
+) -> MediaInfo:
+    stream_languages = languages if languages is not None else (None,) * count
     return MediaInfo(
         streams=tuple(
-            make_stream(index, "subtitle", codec_name=codec)
-            for index in range(count)
+            make_stream(
+                index,
+                "subtitle",
+                codec_name=codec,
+                language=language,
+            )
+            for index, language in enumerate(stream_languages)
         )
     )
 
@@ -444,6 +457,149 @@ class PlanningTests(unittest.TestCase):
             command = build_ffmpeg_command(plan)
             self.assertEqual(command[command.index("-c:s:0") + 1], "subrip")
             self.assertEqual(command[command.index("-c:s:1") + 1], "copy")
+
+    def test_vobsub_preserves_stream_languages_and_default(self) -> None:
+        languages = ("da", "nl", "en", "fi", "fr", "de", "no", "pt", "ru", "es")
+        expected_codes = (
+            "dan",
+            "nld",
+            "eng",
+            "fin",
+            "fra",
+            "deu",
+            "nor",
+            "por",
+            "rus",
+            "spa",
+        )
+        expected_titles = (
+            "Danish",
+            "Dutch",
+            "English",
+            "Finnish",
+            "French",
+            "German",
+            "Norwegian",
+            "Portuguese",
+            "Russian",
+            "Spanish",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            video.write_bytes(b"")
+            (root / "Movie.sub").write_bytes(b"")
+            (root / "Movie.idx").write_bytes(b"")
+
+            candidates, discovery_warnings = discover_subtitles(
+                video,
+                default_language=resolve_language("eng"),
+            )
+            self.assertIsNone(candidates[0].language)
+            self.assertEqual(discovery_warnings, ())
+
+            def fake_probe(path: Path) -> MediaInfo:
+                if Path(path).suffix == ".idx":
+                    return subtitle_info(
+                        "dvd_subtitle",
+                        languages=languages,
+                    )
+                return video_info()
+
+            with patch("media_tool.subtitles.probe_media", side_effect=fake_probe):
+                plan = build_embed_plan(video)
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(plan.warnings, ())
+            self.assertEqual(
+                tuple(
+                    language.code if language is not None else None
+                    for language in plan.sources[0].stream_languages
+                ),
+                languages,
+            )
+            self.assertEqual(plan.default_source_index, 0)
+            command = build_ffmpeg_command(plan)
+            for index, (code, title) in enumerate(
+                zip(expected_codes, expected_titles)
+            ):
+                self.assertEqual(
+                    command[command.index(f"-metadata:s:s:{index}") + 1],
+                    f"language={code}",
+                )
+                self.assertIn(f"handler_name={title}", command)
+            pairs = [
+                command[index : index + 2]
+                for index in range(len(command) - 1)
+            ]
+            self.assertIn(["-disposition:s:2", "+default"], pairs)
+            self.assertNotIn(["-disposition:s:0", "+default"], pairs)
+
+    def test_vobsub_without_english_has_no_automatic_default(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            video.write_bytes(b"")
+            (root / "Movie.sub").write_bytes(b"")
+            (root / "Movie.idx").write_bytes(b"")
+
+            def fake_probe(path: Path) -> MediaInfo:
+                if Path(path).suffix == ".idx":
+                    return subtitle_info(
+                        "dvd_subtitle",
+                        languages=("da", "nl"),
+                    )
+                return video_info()
+
+            with patch("media_tool.subtitles.probe_media", side_effect=fake_probe):
+                plan = build_embed_plan(video)
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(plan.warnings, ())
+            self.assertIsNone(plan.default_source_index)
+            command = build_ffmpeg_command(plan)
+            self.assertNotIn("+default", command)
+
+    def test_vobsub_unknown_stream_uses_default_language_only_for_it(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            video.write_bytes(b"")
+            (root / "Movie.sub").write_bytes(b"")
+            (root / "Movie.idx").write_bytes(b"")
+
+            def fake_probe(path: Path) -> MediaInfo:
+                if Path(path).suffix == ".idx":
+                    return subtitle_info(
+                        "dvd_subtitle",
+                        languages=("da", None),
+                    )
+                return video_info()
+
+            with patch("media_tool.subtitles.probe_media", side_effect=fake_probe):
+                plan = build_embed_plan(video)
+
+            self.assertFalse(plan.errors)
+            self.assertTrue(
+                any("could not determine language" in item for item in plan.warnings)
+            )
+            command = build_ffmpeg_command(plan)
+            self.assertEqual(
+                command[command.index("-metadata:s:s:0") + 1],
+                "language=dan",
+            )
+            self.assertEqual(
+                command[command.index("-metadata:s:s:1") + 1],
+                "language=eng",
+            )
+            pairs = [
+                command[index : index + 2]
+                for index in range(len(command) - 1)
+            ]
+            self.assertIn(["-disposition:s:1", "+default"], pairs)
+            self.assertNotIn(["-disposition:s:0", "+default"], pairs)
 
     def test_vobsub_automatically_converts_existing_mov_text(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

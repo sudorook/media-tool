@@ -167,6 +167,34 @@ class FilenameNormalizationTests(unittest.TestCase):
                 self.assertEqual(normalized.name, expected)
                 self.assertEqual(queries, [query])
 
+    def test_bracketed_release_year_is_lookup_anchor(self) -> None:
+        video = (
+            "Example Cartoon [2026] BluRay x264 DolbyD 5.1 + ExampleUploader.mp4"
+        )
+        subtitle = (
+            "Example Cartoon [2026] BluRay x264 DolbyD 5.1 + ExampleUploader.bg.srt"
+        )
+        self.assert_normalizes(video, "Example Cartoon (2026).mp4")
+        self.assert_normalizes(subtitle, "Example Cartoon (2026).bg.srt")
+
+        cases = (
+            (video, "Example Cartoon (2026).mp4"),
+            (subtitle, "Example Cartoon (2026).bg.srt"),
+        )
+        for source, expected in cases:
+            with self.subTest(source=source):
+                queries: list[str] = []
+                normalized = normalize_filename_details(
+                    source,
+                    title_lookup=lambda title: (
+                        queries.append(title) or "Example Cartoon (2026)"
+                    ),
+                )
+                self.assertIsNotNone(normalized)
+                assert normalized is not None
+                self.assertEqual(normalized.name, expected)
+                self.assertEqual(queries, ["Example Cartoon (2026)"])
+
     def test_dashed_title_without_language_list_is_preserved(self) -> None:
         self.assert_normalizes(
             "Movie - Part Two 2020 1080p.mkv",

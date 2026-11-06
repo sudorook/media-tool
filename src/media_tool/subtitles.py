@@ -237,6 +237,7 @@ class SubtitleSource:
     codec_name: str
     stream_count: int
     is_image: bool
+    stream_languages: tuple[LanguageTag | None, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -540,6 +541,9 @@ def discover_subtitles(
     )
     normalized: list[SubtitleCandidate] = []
     for candidate in ordered:
+        if candidate.language is None and candidate.index_path is not None:
+            normalized.append(candidate)
+            continue
         language = candidate.language or default_language
         if candidate.language is None:
             warnings.append(
@@ -602,6 +606,10 @@ def _probe_subtitle(candidate: SubtitleCandidate) -> SubtitleSource:
         codec_name=codec,
         stream_count=len(streams),
         is_image=is_image,
+        stream_languages=tuple(
+            resolve_language(stream.language) if stream.language else None
+            for stream in streams
+        ),
     )
 
 
@@ -613,6 +621,31 @@ def _language_matches(left: LanguageTag | None, right: LanguageTag) -> bool:
     if left.alpha_3 and right.alpha_3:
         return left.alpha_3.casefold() == right.alpha_3.casefold()
     return left.code.casefold() == right.code.casefold()
+
+
+def _effective_stream_language(
+    source: SubtitleSource,
+    stream_index: int,
+) -> LanguageTag | None:
+    if stream_index < len(source.stream_languages):
+        language = source.stream_languages[stream_index]
+        if language is not None:
+            return language
+    return source.language
+
+
+def _default_stream_index(
+    source: SubtitleSource,
+    default_language: LanguageTag | None,
+) -> int:
+    if default_language is not None:
+        for stream_index in range(source.stream_count):
+            if _language_matches(
+                _effective_stream_language(source, stream_index),
+                default_language,
+            ):
+                return stream_index
+    return 0
 
 
 def _choose_default_source(
@@ -638,7 +671,13 @@ def _choose_default_source(
     eligible = [
         index
         for index, source in enumerate(sources)
-        if _language_matches(source.language, default_language)
+        if any(
+            _language_matches(
+                _effective_stream_language(source, stream_index),
+                default_language,
+            )
+            for stream_index in range(source.stream_count)
+        )
         and "forced" not in source.flags
         and "sdh" not in source.flags
     ]
@@ -754,7 +793,20 @@ def build_embed_plan(
             errors.append(f"{video_path.name!r} has no primary video stream")
         for candidate in candidates:
             try:
-                sources.append(_probe_subtitle(candidate))
+                source = _probe_subtitle(candidate)
+                if candidate.index_path is not None and source.language is None:
+                    unresolved = any(
+                        _effective_stream_language(source, index) is None
+                        for index in range(source.stream_count)
+                    )
+                    source = replace(source, language=default_language)
+                    if unresolved:
+                        warnings.append(
+                            "could not determine language for "
+                            f"{candidate.path.name!r}; "
+                            f"using {default_language.code}"
+                        )
+                sources.append(source)
             except (MediaProbeError, SubtitleError) as error:
                 errors.append(str(error))
 
@@ -844,8 +896,10 @@ def _ffmpeg_language(language: LanguageTag | None) -> str:
     return language.alpha_3 or language.code
 
 
-def _language_title(source: SubtitleSource) -> str:
-    language = source.language
+def _language_title(
+    source: SubtitleSource,
+    language: LanguageTag | None,
+) -> str:
     if language is None:
         title = "Undetermined"
     else:
@@ -973,15 +1027,16 @@ def build_ffmpeg_command(
 
     output_subtitle_index = existing_count
     for source in plan.sources:
-        for _ in range(source.stream_count):
+        for stream_index in range(source.stream_count):
+            language = _effective_stream_language(source, stream_index)
             codec = _target_subtitle_codec(source, plan.output_container)
             command.extend(["-c:s:%d" % output_subtitle_index, codec])
             command.extend(
                 [
                     "-metadata:s:s:%d" % output_subtitle_index,
-                    f"language={_ffmpeg_language(source.language)}",
+                    f"language={_ffmpeg_language(language)}",
                     "-metadata:s:s:%d" % output_subtitle_index,
-                    f"handler_name={_language_title(source)}",
+                    f"handler_name={_language_title(source, language)}",
                 ]
             )
             output_subtitle_index += 1
@@ -997,6 +1052,12 @@ def build_ffmpeg_command(
 
     output_subtitle_index = existing_count
     for source_index, source in enumerate(plan.sources):
+        default_stream_index = (
+            _default_stream_index(source, plan.default_language)
+            if plan.default_source_index == source_index
+            and not plan.options.no_default
+            else None
+        )
         for stream_index in range(source.stream_count):
             command.extend(
                 [
@@ -1004,11 +1065,7 @@ def build_ffmpeg_command(
                     "0",
                 ]
             )
-            selected_default = (
-                plan.default_source_index == source_index
-                and stream_index == 0
-                and not plan.options.no_default
-            )
+            selected_default = default_stream_index == stream_index
             dispositions = _source_dispositions(
                 source,
                 default=selected_default,
