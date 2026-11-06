@@ -73,10 +73,15 @@ def _strip(arguments: argparse.Namespace) -> int:
 
     try:
         result = execute_strip_plan(plan)
-    except MetadataExecutionError as error:
-        if error.backup_path is not None:
+    except (MetadataExecutionError, OSError, RuntimeError) as error:
+        backup_path = (
+            error.backup_path
+            if isinstance(error, MetadataExecutionError)
+            else None
+        )
+        if backup_path is not None:
             print(
-                f"backup retained: {error.backup_path.name}",
+                f"backup retained: {backup_path.name}",
                 file=sys.stderr,
             )
         print(f"error: {error}", file=sys.stderr)

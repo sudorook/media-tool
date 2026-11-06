@@ -99,7 +99,11 @@ def _rollback_failed_rename(
         if operation.destination.exists()
         and not operation.source.exists()
     )
-    rename_errors = rollback_renames(error.completed, completed_directories)
+    rename_errors = rollback_renames(
+        error.completed,
+        completed_directories,
+        error.created_directories,
+    )
     if rename_errors:
         for rename_error in rename_errors:
             print(

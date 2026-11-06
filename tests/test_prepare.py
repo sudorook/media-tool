@@ -384,6 +384,18 @@ class SingleVideoTests(unittest.TestCase):
             with self.assertRaisesRegex(PrepareError, "does not exist"):
                 resolve_media_target(root / "missing.mkv")
 
+    def test_bare_quality_name_does_not_crash_target_resolution(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "1080p.mkv"
+            video.write_bytes(b"")
+
+            target = resolve_media_target(video)
+
+            self.assertEqual(target.root, root.resolve())
+            self.assertEqual(target.videos, (video.resolve(),))
+            self.assertEqual(target.sources, (video.resolve(),))
+
 
 class PrepareContainerTests(unittest.TestCase):
     def test_rename_accepts_more_containers_than_prepare(self) -> None:

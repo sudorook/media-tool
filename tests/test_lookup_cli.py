@@ -19,6 +19,7 @@ from media_tool.cli import main
 from media_tool.lookup import LookupCancelled, LookupError, ProviderMatch
 from media_tool.naming import (
     RenameExecutionError,
+    RenameOperation,
     TitleMetadata,
 )
 from media_tool.rename_workflow import select_provider_match
@@ -122,6 +123,43 @@ class RenameRollbackTests(CliHarness):
             self.assertIn("Rolled back completed renames.", stderr)
             self.assertEqual(source.read_bytes(), b"episode")
             self.assertFalse((root / "Show S01E01.mkv").exists())
+
+    def test_failed_rename_removes_created_destination_parents(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Show s01e01.mkv"
+            source.write_bytes(b"episode")
+            organized = root / "Show"
+            season = organized / "Season 1"
+            destination = season / "Show S01E01.mkv"
+
+            def fail(plan):
+                del plan
+                season.mkdir(parents=True)
+                source.rename(destination)
+                operation = RenameOperation(
+                    source=source,
+                    destination=destination,
+                )
+                raise RenameExecutionError(
+                    "simulated failure",
+                    (operation,),
+                    created_directories=(organized, season),
+                )
+
+            with patch(
+                "media_tool.cli.execute_rename_plan",
+                side_effect=fail,
+            ):
+                status, _, stderr = self.run_cli(
+                    root,
+                    ["--type", "tv"],
+                )
+
+            self.assertEqual(status, 1)
+            self.assertIn("Rolled back completed renames.", stderr)
+            self.assertEqual(source.read_bytes(), b"episode")
+            self.assertFalse(organized.exists())
 
 
 class LookupArgumentTests(CliHarness):

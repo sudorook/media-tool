@@ -10,6 +10,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import tempfile
 from collections.abc import Sequence
@@ -34,6 +35,7 @@ from .probe import (
 _PROBE_SIZE = "1G"
 _ANALYZE_DURATION = "1G"
 _IMAGE_SUFFIXES = frozenset({".jpeg", ".jpg"})
+_TEMPORARY_DIRECTORY_PREFIX = ".media-tool-"
 _COVER_CODECS = frozenset({"jpeg", "jpg", "mjpeg", "png"})
 _MP4_FORMATS = frozenset(
     {"3g2", "3gp", "m4a", "m4v", "mj2", "mov", "mp4"}
@@ -384,18 +386,17 @@ def _unique_backup_path(source: Path) -> Path:
 
 
 def _temporary_output_path(source: Path) -> Path:
-    handle = tempfile.NamedTemporaryFile(
-        prefix=f".{source.stem}.",
-        suffix=source.suffix,
-        dir=source.parent,
-        delete=False,
+    directory = Path(
+        tempfile.mkdtemp(
+            prefix=_TEMPORARY_DIRECTORY_PREFIX,
+            dir=source.parent,
+        )
     )
-    path = Path(handle.name)
-    handle.close()
-    return path
+    return directory / source.name
 
 
 def _discard_temporary_output(path: Path) -> None:
+    directory = path.parent
     try:
         path.unlink()
     except FileNotFoundError:
@@ -406,6 +407,15 @@ def _discard_temporary_output(path: Path) -> None:
             path,
             error,
         )
+    if directory.name.startswith(_TEMPORARY_DIRECTORY_PREFIX):
+        try:
+            directory.rmdir()
+        except OSError as error:
+            debugging.LOGGER.debug(
+                "metadata: cannot remove temporary directory %s: %s",
+                directory,
+                error,
+            )
 
 
 def _image_executable() -> str:
@@ -517,11 +527,23 @@ def execute_strip_plan(plan: StripPlan) -> StripResult:
             )
 
         _run_command(command, display_path=plan.source)
-        if not temporary_output.is_file():
+        if (
+            not temporary_output.is_file()
+            or temporary_output.stat().st_size == 0
+        ):
             raise MetadataExecutionError(
-                "command completed without creating an output file",
+                "command completed without creating an output file "
+                "(or created an empty one)",
                 command=command,
             )
+        try:
+            mode = stat.S_IMODE(plan.source.stat().st_mode)
+            temporary_output.chmod(mode)
+        except OSError as error:
+            raise MetadataExecutionError(
+                f"cannot preserve permissions for {plan.source.name!r}: {error}",
+                command=command,
+            ) from error
         backup_path = _install_output(
             plan.source,
             temporary_output,

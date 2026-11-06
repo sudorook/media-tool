@@ -1099,6 +1099,75 @@ class ExecutionTests(unittest.TestCase):
                 (result.backup_dir / "Movie.en.srt").exists()
             )
             self.assertFalse(subtitle.exists())
+            self.assertEqual(list(root.glob(".media-tool-*")), [])
+
+    def test_preserves_video_permissions_after_embedding(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            subtitle = root / "Movie.en.srt"
+            video.write_bytes(b"old video")
+            video.chmod(0o640)
+            subtitle.write_text(
+                "1\n00:00:01,000 --> 00:00:02,000\nHello\n",
+                encoding="utf-8",
+            )
+            plan = make_plan(
+                root,
+                (make_source(subtitle),),
+                output=video,
+                default_index=0,
+            )
+
+            def fake_run(
+                command: list[str],
+                **kwargs: object,
+            ) -> subprocess.CompletedProcess:
+                del kwargs
+                output = Path(command[-1].removeprefix("file:"))
+                output.write_bytes(b"new video")
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            with patch(
+                "media_tool.subtitles.subprocess.run",
+                side_effect=fake_run,
+            ):
+                execute_embed_plan(plan)
+
+            self.assertEqual(video.read_bytes(), b"new video")
+            self.assertEqual(video.stat().st_mode & 0o777, 0o640)
+
+    def test_successful_ffmpeg_without_output_preserves_originals(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            subtitle = root / "Movie.en.srt"
+            video.write_bytes(b"old video")
+            subtitle.write_text("subtitle", encoding="utf-8")
+            plan = make_plan(
+                root,
+                (make_source(subtitle),),
+                output=video,
+            )
+            completed = subprocess.CompletedProcess([], 0, "", "")
+
+            with patch(
+                "media_tool.subtitles.subprocess.run",
+                return_value=completed,
+            ):
+                with self.assertRaisesRegex(
+                    SubtitleExecutionError,
+                    "without creating an output file",
+                ):
+                    execute_embed_plan(plan)
+
+            self.assertEqual(video.read_bytes(), b"old video")
+            self.assertEqual(
+                subtitle.read_text(encoding="utf-8"),
+                "subtitle",
+            )
+            self.assertFalse(any(root.glob("backup_*")))
+            self.assertEqual(list(root.glob(".media-tool-*")), [])
 
     def test_success_removes_empty_subtitle_directory(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1256,6 +1325,7 @@ class ExecutionTests(unittest.TestCase):
             self.assertFalse(created[0].exists())
             self.assertEqual(video.read_bytes(), b"old")
             self.assertEqual(subtitle.read_text(encoding="utf-8"), "subtitle")
+            self.assertEqual(list(root.glob(".media-tool-*")), [])
 
     def test_ffmpeg_failure_leaves_originals_untouched(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

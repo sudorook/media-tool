@@ -217,9 +217,12 @@ class RenameExecutionError(OSError):
         self,
         message: str,
         completed: Iterable["RenameOperation"] = (),
+        *,
+        created_directories: Iterable[Path] = (),
     ) -> None:
         super().__init__(message)
         self.completed = tuple(completed)
+        self.created_directories = tuple(created_directories)
 
 
 @dataclass(frozen=True)
@@ -1531,10 +1534,31 @@ def build_rename_plan(
         directory_operations=tuple(directory_operations),
     )
 
+
+def _create_parent_directories(
+    directory: Path,
+    created: list[Path],
+) -> None:
+    missing: list[Path] = []
+    current = directory
+    while not current.exists():
+        missing.append(current)
+        if current == current.parent:
+            break
+        current = current.parent
+    for candidate in reversed(missing):
+        try:
+            candidate.mkdir()
+        except FileExistsError:
+            continue
+        created.append(candidate)
+
+
 def execute_rename_plan(
     plan: RenamePlan,
     *,
     create_parents: bool = False,
+    created_directories: list[Path] | None = None,
 ) -> tuple[RenameOperation, ...]:
     """Execute a validated plan, stopping on the first filesystem failure."""
 
@@ -1546,23 +1570,26 @@ def execute_rename_plan(
         )
 
     completed: list[RenameOperation] = []
+    created = created_directories if created_directories is not None else []
     for operation in plan.operations:
         if operation.destination.exists() or operation.destination.is_symlink():
             raise RenameExecutionError(
                 f"refusing to overwrite {operation.destination.name!r}",
                 completed,
+                created_directories=created,
             )
         try:
             if create_parents:
-                operation.destination.parent.mkdir(
-                    parents=True,
-                    exist_ok=True,
+                _create_parent_directories(
+                    operation.destination.parent,
+                    created,
                 )
             operation.source.rename(operation.destination)
         except OSError as error:
             raise RenameExecutionError(
                 f"failed to rename {operation.source.name!r}: {error}",
                 completed,
+                created_directories=created,
             ) from error
         completed.append(operation)
 

@@ -610,8 +610,6 @@ class ExecuteTests(unittest.TestCase):
             output = Path(command[-1].removeprefix("file:"))
             if write_output:
                 output.write_bytes(b"stripped")
-            else:
-                output.unlink()
             return subprocess.CompletedProcess(command, 0, "", "")
 
         with patch("media_tool.metadata._run_command", side_effect=fake_run):
@@ -634,13 +632,29 @@ class ExecuteTests(unittest.TestCase):
             self.assertIsNone(result.backup_path)
             self.assertEqual(len(commands), 1)
             temporary = Path(commands[0][-1].removeprefix("file:"))
-            self.assertEqual(temporary.parent, source.parent)
-            self.assertTrue(temporary.name.startswith(".Movie."))
+            self.assertEqual(temporary.parent.parent, source.parent)
+            self.assertTrue(temporary.parent.name.startswith(".media-tool-"))
             self.assertNotEqual(temporary, source)
+            self.assertFalse(temporary.exists())
             self.assertEqual(
                 list(Path(directory).glob("*.tmp*")),
                 [],
             )
+
+    def test_preserves_source_permissions_after_replacement(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "Movie.mkv")
+            source.write_bytes(b"original")
+            source.chmod(0o640)
+            plan = make_plan(
+                source,
+                streams=(make_stream(0, "video", language="eng"),),
+            )
+
+            self.run_execute(plan)
+
+            self.assertEqual(source.read_bytes(), b"stripped")
+            self.assertEqual(source.stat().st_mode & 0o777, 0o640)
 
     def test_keep_option_retains_backup(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -736,6 +750,8 @@ class ExecuteTests(unittest.TestCase):
 
             self.assertEqual(source.read_bytes(), b"original")
             self.assertEqual(list(Path(directory).glob("*.tmp*")), [])
+            self.assertEqual(list(Path(directory).glob("*.bak")), [])
+            self.assertEqual(list(Path(directory).glob(".media-tool-*")), [])
 
     def test_debug_preserves_failed_temporary_output(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -792,10 +808,11 @@ class ExecuteTests(unittest.TestCase):
 
             temporary = _temporary_output_path(source)
 
-            self.assertEqual(temporary.parent, source.parent)
+            self.assertEqual(temporary.parent.parent, source.parent)
+            self.assertTrue(temporary.parent.name.startswith(".media-tool-"))
             self.assertEqual(temporary.suffix, ".mkv")
-            self.assertTrue(temporary.exists())
-            temporary.unlink()
+            self.assertFalse(temporary.exists())
+            temporary.parent.rmdir()
 
     def test_backup_names_are_unique(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -29,6 +29,7 @@ from media_tool.naming import (
     is_extra_media,
     normalize_filename_details,
 )
+from media_tool.prepare_transaction import rollback_renames
 
 
 class LanguageResolutionTests(unittest.TestCase):
@@ -1410,6 +1411,59 @@ class RenameExecutionTests(unittest.TestCase):
                 destination.read_text(encoding="utf-8"),
                 "subtitle",
             )
+
+    def test_partial_failure_tracks_and_removes_created_parents(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first_source = root / "A.2020.srt"
+            first_destination = (
+                root / "Organized" / "Season 1" / "A (2020).srt"
+            )
+            missing_source = root / "B.2020.srt"
+            second_destination = (
+                root / "Organized" / "Season 1" / "B (2020).srt"
+            )
+            first_source.write_text("first", encoding="utf-8")
+            plan = RenamePlan(
+                operations=(
+                    RenameOperation(
+                        source=first_source,
+                        destination=first_destination,
+                    ),
+                    RenameOperation(
+                        source=missing_source,
+                        destination=second_destination,
+                    ),
+                ),
+                errors=(),
+            )
+            created: list[Path] = []
+
+            with self.assertRaises(RenameExecutionError) as context:
+                execute_rename_plan(
+                    plan,
+                    create_parents=True,
+                    created_directories=created,
+                )
+
+            error = context.exception
+            self.assertEqual(error.completed, (plan.operations[0],))
+            self.assertEqual(
+                error.created_directories,
+                (root / "Organized", root / "Organized" / "Season 1"),
+            )
+            self.assertEqual(created, list(error.created_directories))
+            self.assertTrue(first_destination.is_file())
+
+            errors = rollback_renames(
+                error.completed,
+                (),
+                error.created_directories,
+            )
+
+            self.assertEqual(errors, [])
+            self.assertEqual(first_source.read_text(encoding="utf-8"), "first")
+            self.assertFalse((root / "Organized").exists())
 
     def test_refuses_destination_created_after_validation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

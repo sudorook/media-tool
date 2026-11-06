@@ -187,6 +187,22 @@ class TargetFlowTests(PrepareHarness):
             )
             self.assertEqual(other.read_bytes(), b"other")
 
+    def test_bare_quality_target_reports_error_without_traceback(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "1080p.mkv"
+            video.write_bytes(b"video")
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "tv", video.name],
+            )
+
+            self.assertEqual(status, 1)
+            self.assertNotIn("Traceback", stderr)
+            self.assertIn("error:", stderr)
+            self.assertEqual(video.read_bytes(), b"video")
+
 
 class ConfirmationTests(PrepareHarness):
     def test_one_confirmation_and_all_renames_precede_remuxes(self) -> None:
@@ -1429,9 +1445,87 @@ class RollbackTests(PrepareHarness):
             )
             self.assertEqual(prepared.read_bytes(), b"original")
             self.assertFalse((parent / "Show").exists())
-            backups = tuple(canonical.glob("backup_*"))
+            self.assertFalse(tuple(canonical.glob("backup_*")))
+            backups = tuple(parent.glob("backup_*"))
             self.assertEqual(len(backups), 1)
             self.assertTrue((backups[0] / video.name).is_file())
+
+    def test_backup_outside_media_tree_is_not_reprocessed(self) -> None:
+        service = FakeLookupService(
+            {"Show S01E01": "Show (2020) S01E01"},
+            provider="tvdb",
+            identifier="42",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            season = parent / "Show" / "S01"
+            season.mkdir(parents=True)
+            video = season / "Show.S01E01.mkv"
+            video.write_bytes(b"original")
+
+            first_status, _, first_stderr = self.run_cli(
+                parent,
+                ["--type", "tvshow", "--lookup", "--keep", str(season)],
+                cwd=parent,
+                service=service,
+            )
+            self.assertEqual(first_status, 0, first_stderr)
+
+            canonical = parent / "Show (2020) [tvdbid-42]"
+            prepared = canonical / "Season 1" / "Show (2020) S01E01.mkv"
+            second_status, _, second_stderr = self.run_cli(
+                parent,
+                ["--type", "tvshow", "--lookup", "--keep", str(canonical)],
+                cwd=parent,
+                service=service,
+            )
+
+            self.assertEqual(second_status, 0, second_stderr)
+            self.assertEqual(
+                [call.args[0] for call in self.strip.call_args_list],
+                [prepared],
+            )
+            self.assertEqual(prepared.read_bytes(), b"original")
+
+    def test_debug_season_target_rollback_does_not_recreate_source(self) -> None:
+        service = FakeLookupService(
+            {"Show": "Show (2020)"},
+            provider="tvdb",
+            identifier="42",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            season = parent / "Show" / "S01"
+            season.mkdir(parents=True)
+            video = season / "Show.S01E01.mkv"
+            video.write_bytes(b"original")
+
+            def strip(path: Path, keep: bool) -> bool:
+                del keep
+                self.replace_bytes(path, b"generated")
+                return True
+
+            status, _, stderr = self.run_cli(
+                parent,
+                [
+                    "--type",
+                    "tvshow",
+                    "--lookup",
+                    "--debug",
+                    str(season),
+                ],
+                cwd=parent,
+                service=service,
+                strip=strip,
+                embed=lambda path, options: False,
+            )
+
+            self.assertEqual(status, 1, stderr)
+            self.assertEqual(video.read_bytes(), b"original")
+            self.assertTrue(season.is_dir())
+            self.assertFalse((parent / "Show (2020) [tvdbid-42]").exists())
+            self.assertFalse(tuple((parent / "Show").glob("debug_*")))
+            self.assertEqual(len(tuple(parent.glob("debug_*"))), 1)
 
     def test_unexpected_stage_exception_rolls_back_previous_video(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1541,6 +1635,7 @@ class RollbackTests(PrepareHarness):
             self.assertIn("Rolled back completed renames", stderr)
             self.assertIn("injected rename failure", stderr)
             self.assertFalse(canonical.exists())
+            self.assertFalse((root / "Season 1").exists())
             for name, data in originals.items():
                 self.assertEqual((root / name).read_bytes(), data)
 
@@ -1664,6 +1759,7 @@ class RollbackTests(PrepareHarness):
             self.assertTrue(root.is_dir())
             self.assertFalse((parent / "Show (2020) [tvdbid-42]").exists())
             self.assertEqual((root / "Show.S01E01.mkv").read_bytes(), b"original")
+            self.assertFalse((root / "Season 1").exists())
             debug = tuple(parent.glob("debug_*"))
             self.assertEqual(len(debug), 1)
             artifacts = [
@@ -1674,6 +1770,47 @@ class RollbackTests(PrepareHarness):
             self.assertEqual(len(artifacts), 1)
             self.assertEqual(artifacts[0].read_bytes(), b"generated")
             self.assertTrue((debug[0] / "debug.log").is_file())
+
+    def test_failure_after_file_moves_removes_created_directories(self) -> None:
+        service = FakeLookupService(
+            {
+                "Show S01E01": "Show (2020) S01E01",
+                "Show S01E02": "Show (2020) S01E02",
+            },
+            provider="tvdb",
+            identifier="42",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "Show"
+            root.mkdir()
+            originals = {
+                "Show.S01E01.mkv": b"first original",
+                "Show.S01E02.mkv": b"second original",
+            }
+            for name, data in originals.items():
+                (root / name).write_bytes(data)
+
+            def strip(path: Path, keep: bool) -> bool:
+                del keep
+                if "E02" in path.name:
+                    return False
+                self.replace_bytes(path, b"modified first video")
+                return True
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "tvshow", "--lookup"],
+                service=service,
+                strip=strip,
+            )
+
+            self.assertEqual(status, 1)
+            self.assertIn("Rolled back completed prepare stages", stderr)
+            self.assertFalse((parent / "Show (2020) [tvdbid-42]").exists())
+            self.assertFalse((root / "Season 1").exists())
+            for name, data in originals.items():
+                self.assertEqual((root / name).read_bytes(), data)
 
     def test_debug_stage_artifact_stays_outside_rolled_back_directory(self) -> None:
         service = FakeLookupService(

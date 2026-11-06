@@ -194,6 +194,7 @@ class FolderOrganizer:
     root: Path
     root_source: Path | None = None
     canonicalize_root: bool = False
+    created_directories: tuple[Path, ...] = ()
 
     def _configure_root(self, source: Path) -> None:
         self.root_source = source
@@ -237,6 +238,7 @@ class FolderOrganizer:
 
     def execute(self, plan: RenamePlan) -> tuple[RenameOperation, ...]:
         execution_root = self.root
+        self.created_directories = ()
         for operation in plan.directory_operations:
             if (
                 operation.destination.exists()
@@ -276,14 +278,17 @@ class FolderOrganizer:
                 rebased.append((operation, rebased_operation))
 
         try:
+            created: list[Path] = []
             completed = execute_rename_plan(
                 RenamePlan(
                     operations=tuple(operation for _, operation in rebased),
                     errors=(),
                 ),
                 create_parents=True,
+                created_directories=created,
             )
         except RenameExecutionError as error:
+            self.created_directories = error.created_directories
             original_completed = tuple(
                 original
                 for original, _ in rebased[: len(error.completed)]
@@ -291,15 +296,24 @@ class FolderOrganizer:
             raise RenameExecutionError(
                 str(error),
                 original_completed,
+                created_directories=error.created_directories,
             ) from error
+        self.created_directories = tuple(created)
         original_completed = tuple(
             original for original, _ in rebased[: len(completed)]
         )
-        self._remove_empty_source_directories(
-            completed,
-            execution_root,
-            original_completed,
-        )
+        try:
+            self._remove_empty_source_directories(
+                completed,
+                execution_root,
+                original_completed,
+            )
+        except RenameExecutionError as error:
+            raise RenameExecutionError(
+                str(error),
+                error.completed,
+                created_directories=self.created_directories,
+            ) from error
         return original_completed
 
     def final_path(

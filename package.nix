@@ -24,6 +24,7 @@ python3Packages.buildPythonApplication {
       ./tests/test_movie.py
       ./tests/test_prepare.py
       ./tests/test_prepare_cli.py
+      ./tests/test_prepare_transaction.py
       ./tests/test_probe.py
       ./tests/test_subtitles.py
       ./tests/test_subtitles_cli.py

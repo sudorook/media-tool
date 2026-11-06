@@ -241,7 +241,6 @@ def _prepare(
         print(f"error: cannot resolve target: {error}", file=sys.stderr)
         return 1
 
-    debugging.set_anchor(target.root.parent)
     debugging.LOGGER.debug(
         "prepare: root=%s type=%s videos=%d sources=%d target=%s",
         target.root,
@@ -255,6 +254,11 @@ def _prepare(
     if built is None:
         return 1
     plan, organizer = built
+    root_source = organizer.root_source if organizer is not None else None
+    stable_anchor = (
+        root_source.parent if root_source is not None else target.root.parent
+    )
+    debugging.set_anchor(stable_anchor)
 
     debugging.LOGGER.debug(
         "prepare: planned file operations=%d directory operations=%d",
@@ -264,6 +268,7 @@ def _prepare(
     post_rename: dict[Path, Path] = {}
     completed_renames: tuple[RenameOperation, ...] = ()
     completed_directories: tuple[RenameOperation, ...] = ()
+    created_directories: tuple[Path, ...] = ()
     if plan.operations or plan.directory_operations:
         print_rename_plan(plan, organizer, target.root)
 
@@ -290,9 +295,11 @@ def _prepare(
                 if operation.destination.exists()
                 and not operation.source.exists()
             )
+            created_directories = error.created_directories
             rename_errors = rollback_renames(
                 error.completed,
                 completed_directories,
+                created_directories,
             )
             if rename_errors:
                 for rename_error in rename_errors:
@@ -307,6 +314,9 @@ def _prepare(
 
         completed_renames = completed
         completed_directories = plan.directory_operations
+        created_directories = (
+            organizer.created_directories if organizer is not None else ()
+        )
         post_rename = {
             operation.source: operation.destination
             for operation in completed
@@ -335,67 +345,46 @@ def _prepare(
     transaction = PrepareTransaction(
         target.root,
         retain=arguments.keep,
-        anchor=final_path(target.root).parent,
+        anchor=stable_anchor,
     )
+
+    def rollback(message: str) -> int:
+        debugging.LOGGER.error("prepare: rolling back: %s", message)
+        content_errors = transaction.rollback()
+        rename_errors = rollback_renames(
+            completed_renames,
+            completed_directories,
+            created_directories,
+        )
+        for content_error in content_errors:
+            print(
+                f"error: rollback failed: {content_error}",
+                file=sys.stderr,
+            )
+        for rename_error in rename_errors:
+            print(
+                f"error: rollback failed: {rename_error}",
+                file=sys.stderr,
+            )
+        if transaction.directory is not None:
+            print(
+                f"backup directory retained: {transaction.directory}",
+                file=sys.stderr,
+            )
+        if not content_errors and not rename_errors:
+            print(
+                "Rolled back completed prepare stages.",
+                file=sys.stderr,
+            )
+        return 1
+
     try:
         transaction.backup(
             (source, final_path(source)) for source in target.sources
         )
     except (OSError, ValueError) as error:
-        content_errors = transaction.rollback()
-        if content_errors:
-            for content_error in content_errors:
-                print(
-                    f"error: rollback failed: {content_error}",
-                    file=sys.stderr,
-                )
-            if transaction.directory is not None:
-                print(
-                    "backup directory retained: "
-                    f"{transaction.directory.name}",
-                    file=sys.stderr,
-                )
-        else:
-            rename_errors = rollback_renames(
-                completed_renames,
-                completed_directories,
-            )
-            for rename_error in rename_errors:
-                print(
-                    f"error: rollback failed: {rename_error}",
-                    file=sys.stderr,
-                )
+        rollback(f"cannot back up prepare sources: {error}")
         print(f"error: cannot back up prepare sources: {error}", file=sys.stderr)
-        return 1
-
-    def rollback(message: str) -> int:
-        debugging.LOGGER.error("prepare: rolling back: %s", message)
-        content_errors = transaction.rollback()
-        if content_errors:
-            for content_error in content_errors:
-                print(
-                    f"error: rollback failed: {content_error}",
-                    file=sys.stderr,
-                )
-            if transaction.directory is not None:
-                print(
-                    "backup directory retained: "
-                    f"{transaction.directory.name}",
-                    file=sys.stderr,
-                )
-            return 1
-        rename_errors = rollback_renames(
-            completed_renames,
-            completed_directories,
-        )
-        if rename_errors:
-            for rename_error in rename_errors:
-                print(
-                    f"error: rollback failed: {rename_error}",
-                    file=sys.stderr,
-                )
-            return 1
-        print("Rolled back completed prepare stages.", file=sys.stderr)
         return 1
 
     discovery_language = resolve_language(arguments.language)

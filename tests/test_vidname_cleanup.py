@@ -12,8 +12,17 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 from typing import Sequence
+
+from media_tool.cli import _rollback_failed_rename
+from media_tool.naming import (
+    RenameExecutionError,
+    RenameOperation,
+    RenamePlan,
+)
 
 MODULE = "media_tool.cli"
 
@@ -246,6 +255,34 @@ class VidnameCleanupCliTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertTrue(source.exists())
             self.assertFalse((root / ".srt").exists())
+
+    def test_failed_rename_rollback_removes_created_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Movie.2020.srt"
+            source.write_text("original", encoding="utf-8")
+            organized = root / "Movie (2020)"
+            destination = organized / "Movie (2020).srt"
+            organized.mkdir()
+            source.rename(destination)
+            operation = RenameOperation(
+                source=source,
+                destination=destination,
+            )
+            plan = RenamePlan(operations=(operation,), errors=())
+            error = RenameExecutionError(
+                "simulated failure",
+                (operation,),
+                created_directories=(organized,),
+            )
+
+            stderr = StringIO()
+            with redirect_stderr(stderr):
+                _rollback_failed_rename(plan, error)
+
+            self.assertIn("Rolled back completed renames.", stderr.getvalue())
+            self.assertEqual(source.read_text(encoding="utf-8"), "original")
+            self.assertFalse(organized.exists())
 
 
 if __name__ == "__main__":

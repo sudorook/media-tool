@@ -144,6 +144,20 @@ class MetadataCliTests(unittest.TestCase):
         self.assertNotIn("backup retained", stderr)
         self.assertIn("ffmpeg failed", stderr)
 
+    def test_execution_os_errors_are_reported(self) -> None:
+        for error in (
+            OSError("temporary directory unavailable"),
+            RuntimeError("symlink loop"),
+        ):
+            with self.subTest(error=type(error).__name__):
+                status, stdout, stderr = self.run_main(
+                    ["/media/Movie.mkv"],
+                    execute_error=error,
+                )
+                self.assertEqual(status, 1)
+                self.assertEqual(stdout, "")
+                self.assertIn(str(error), stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

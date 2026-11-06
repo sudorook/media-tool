@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 from collections.abc import Iterable, Sequence
@@ -73,17 +74,50 @@ class PrepareTransaction:
 
         for original, current in paths:
             if not current.is_file():
-                continue
+                raise FileNotFoundError(
+                    f"cannot back up missing source {current}"
+                )
             relative = original.relative_to(self.root)
             directory = self._ensure_directory()
             destination = directory / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                os.link(current, destination)
-            except OSError:
-                shutil.copy2(current, destination)
+            shutil.copy2(current, destination)
             self.records.append((destination, current))
             debugging.LOGGER.debug("snapshotted %s -> %s", current, destination)
+
+    @staticmethod
+    def _relative_to_root(path: Path, root: Path) -> Path:
+        try:
+            return path.relative_to(root)
+        except ValueError:
+            return Path(path.name)
+
+    def _preserve_failed_current(self, current: Path) -> None:
+        relative = self._relative_to_root(current, self.root)
+        directory = self._ensure_directory()
+        source = directory / f".failed-{relative.name}"
+        suffix = 1
+        while source.exists():
+            source = directory / f".failed-{relative.name}-{suffix:02d}"
+            suffix += 1
+        try:
+            shutil.copy2(current, source)
+            preserved = debugging.preserve_artifact(
+                source,
+                label=relative.as_posix(),
+                anchor=self.anchor,
+            )
+            if preserved is None:
+                debugging.LOGGER.warning(
+                    "cannot preserve failed output %s",
+                    current,
+                )
+        except OSError as error:
+            debugging.LOGGER.warning(
+                "cannot preserve failed output %s: %s",
+                current,
+                error,
+            )
 
     def _discard(self, path: Path, label: str) -> None:
         if debugging.enabled():
@@ -116,15 +150,17 @@ class PrepareTransaction:
                 )
         for backup, current in reversed(self.records):
             try:
-                if current.exists() or current.is_symlink():
-                    try:
-                        relative = current.relative_to(self.root)
-                    except ValueError:
-                        relative = Path(current.name)
-                    self._discard(current, relative.as_posix())
+                if not backup.is_file():
+                    errors.append(
+                        f"cannot restore {current.name!r}: backup is missing"
+                    )
+                    continue
+                if debugging.enabled() and (
+                    current.exists() or current.is_symlink()
+                ):
+                    self._preserve_failed_current(current)
                 current.parent.mkdir(parents=True, exist_ok=True)
-                if backup.exists():
-                    os.replace(backup, current)
+                os.replace(backup, current)
             except OSError as error:
                 errors.append(f"cannot restore {current.name!r}: {error}")
         if not errors and self.directory is not None:
@@ -155,9 +191,39 @@ def _rebase_destination(
     return path
 
 
+def _remove_empty_created_directories(
+    directories: Iterable[Path],
+) -> list[str]:
+    errors: list[str] = []
+    candidates = {
+        directory
+        for directory in directories
+        if directory.exists()
+        and directory.is_dir()
+        and not directory.is_symlink()
+    }
+    for directory in sorted(
+        candidates,
+        key=lambda path: len(path.parts),
+        reverse=True,
+    ):
+        try:
+            directory.rmdir()
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            if error.errno in {errno.ENOTEMPTY, errno.EEXIST}:
+                continue
+            errors.append(
+                f"cannot remove created directory {directory}: {error}"
+            )
+    return errors
+
+
 def rollback_renames(
     files: Sequence[RenameOperation],
     directories: Sequence[RenameOperation],
+    created_directories: Iterable[Path] = (),
 ) -> list[str]:
     """Reverse completed directory moves, then rebase and reverse file moves."""
 
@@ -194,6 +260,13 @@ def rollback_renames(
             destination.rename(operation.source)
         except OSError as error:
             errors.append(f"cannot restore {operation.source.name!r}: {error}")
+    created = set(created_directories)
+    rebased_created = [
+        _rebase_destination(directory, directories)
+        for directory in created
+    ]
+    created.update(rebased_created)
+    errors.extend(_remove_empty_created_directories(created))
     return errors
 
 

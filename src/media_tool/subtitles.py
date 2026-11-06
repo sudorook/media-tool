@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import tempfile
 from collections.abc import Iterable, Sequence
@@ -37,6 +38,7 @@ from .probe import MediaInfo, StreamInfo, probe_media
 
 _VIDEO_CONTAINERS = frozenset({".avi", ".m4v", ".mkv", ".mp4"})
 _CONTAINER_CHOICES = frozenset({"avi", "m4v", "mkv", "mp4"})
+_TEMPORARY_DIRECTORY_PREFIX = ".media-tool-"
 _SUBTITLE_DIRECTORIES = frozenset({"subs", "subtitles"})
 _SUBTITLE_SUFFIXES = SUBTITLE_EXTENSIONS | frozenset({".idx"})
 _TEXT_CODECS = frozenset(
@@ -1353,18 +1355,17 @@ def _unique_backup_directory(directory: Path) -> Path:
 
 
 def _temporary_output_path(output: Path) -> Path:
-    handle = tempfile.NamedTemporaryFile(
-        prefix=f".{output.stem}.",
-        suffix=output.suffix,
-        dir=output.parent,
-        delete=False,
+    directory = Path(
+        tempfile.mkdtemp(
+            prefix=_TEMPORARY_DIRECTORY_PREFIX,
+            dir=output.parent,
+        )
     )
-    path = Path(handle.name)
-    handle.close()
-    return path
+    return directory / output.name
 
 
 def _discard_temporary_output(path: Path) -> None:
+    directory = path.parent
     try:
         path.unlink()
     except FileNotFoundError:
@@ -1375,6 +1376,15 @@ def _discard_temporary_output(path: Path) -> None:
             path,
             error,
         )
+    if directory.name.startswith(_TEMPORARY_DIRECTORY_PREFIX):
+        try:
+            directory.rmdir()
+        except OSError as error:
+            debugging.LOGGER.debug(
+                "subtitles: cannot remove temporary directory %s: %s",
+                directory,
+                error,
+            )
 
 
 def _backup_paths(
@@ -1531,11 +1541,24 @@ def execute_embed_plan(plan: EmbedPlan) -> EmbedResult | None:
                     f"ffmpeg failed: {detail}",
                     command=command,
                 )
-            if not temporary_output.is_file():
+            if (
+                not temporary_output.is_file()
+                or temporary_output.stat().st_size == 0
+            ):
                 raise SubtitleExecutionError(
-                    "ffmpeg completed without creating an output file",
+                    "ffmpeg completed without creating an output file "
+                    "(or created an empty one)",
                     command=command,
                 )
+            try:
+                mode = stat.S_IMODE(plan.video.stat().st_mode)
+                temporary_output.chmod(mode)
+            except OSError as error:
+                raise SubtitleExecutionError(
+                    f"cannot preserve permissions for {plan.video.name!r}: "
+                    f"{error}",
+                    command=command,
+                ) from error
 
             backup_dir = _unique_backup_directory(plan.video.parent)
             completed_originals: tuple[Path, ...] = ()

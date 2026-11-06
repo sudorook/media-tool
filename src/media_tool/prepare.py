@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .lookup import LookupError, parse_cleaned_title
 from .naming import (
+    InvalidFilenameError,
     MediaKind,
     classify_media,
     is_extra_media,
@@ -106,7 +107,10 @@ def _primary_videos(sources: tuple[Path, ...]) -> tuple[Path, ...]:
 
 
 def _video_episode_number(video: Path) -> int | None:
-    normalized = normalize_filename_details(video.name, is_tv=True)
+    try:
+        normalized = normalize_filename_details(video.name, is_tv=True)
+    except InvalidFilenameError:
+        return None
     if normalized is None:
         return None
     stem = Path(normalized.name).stem
