@@ -423,6 +423,57 @@ class VersionLabelTests(unittest.TestCase):
                 )
                 self.assertEqual(format_version_label(info), expected)
 
+    def test_four_three_frames_use_height_not_width(self) -> None:
+        cases = (
+            ((1024, 768), "720p"),
+            ((1280, 960), "1080p"),
+            ((1600, 900), "1080p"),
+        )
+        for (width, height), expected in cases:
+            with self.subTest(width=width, height=height):
+                info = MediaInfo(
+                    streams=(
+                        make_stream(
+                            0,
+                            "video",
+                            width=width,
+                            height=height,
+                            field_order="progressive",
+                        ),
+                    )
+                )
+                self.assertEqual(format_version_label(info), expected)
+
+    def test_rejects_above_8k_and_invalid_dimensions(self) -> None:
+        info = MediaInfo(
+            streams=(
+                make_stream(
+                    0,
+                    "video",
+                    width=16384,
+                    height=8640,
+                    field_order="progressive",
+                ),
+            )
+        )
+        with self.assertRaisesRegex(MediaProbeError, "above the supported"):
+            format_version_label(info)
+
+        for width, height in ((0, 1080), (-1, 1080), (1920, 0), (1920, -1)):
+            with self.subTest(width=width, height=height):
+                info = MediaInfo(
+                    streams=(
+                        make_stream(
+                            0,
+                            "video",
+                            width=width,
+                            height=height,
+                        ),
+                    )
+                )
+                with self.assertRaises(MediaProbeError):
+                    format_version_label(info)
+
     def test_omits_audio_when_absent(self) -> None:
         info = MediaInfo(
             streams=(make_stream(0, "video", width=3840, height=2160),)

@@ -42,6 +42,25 @@ class RealRemuxIntegrationTests(unittest.TestCase):
             "attachment payload\n",
             encoding="utf-8",
         )
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=32x32",
+                "-frames:v",
+                "1",
+                "cover.png",
+            ],
+            cwd=cls.root,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
         cls.fixture = cls.root / "fixture.mkv"
         subprocess.run(
             [
@@ -61,16 +80,24 @@ class RealRemuxIntegrationTests(unittest.TestCase):
                 "existing.srt",
                 "-i",
                 "chapters.txt",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=blue:s=16x16:r=10:d=0.2",
                 "-map",
                 "0:v:0",
                 "-map",
                 "1:a:0",
                 "-map",
                 "2:s:0",
+                "-map",
+                "4:v:0",
                 "-map_chapters",
                 "3",
-                "-c:v",
+                "-c:v:0",
                 "mpeg4",
+                "-c:v:1",
+                "mjpeg",
                 "-c:a",
                 "aac",
                 "-c:s",
@@ -81,14 +108,30 @@ class RealRemuxIntegrationTests(unittest.TestCase):
                 "comment=delete me",
                 "-metadata:s:v:0",
                 "title=Release.Name.2020.1080p",
+                "-metadata:s:v:0",
+                "custom=video-custom",
+                "-metadata:s:v:0",
+                "encoder=evil-video",
+                "-metadata:s:v:1",
+                "title=MJPEG Video",
+                "-metadata:s:v:1",
+                "custom=mjpeg-custom",
                 "-metadata:s:a:0",
                 "title=Main Audio",
+                "-metadata:s:a:0",
+                "custom=audio-custom",
+                "-metadata:s:a:0",
+                "encoder=evil-audio",
                 "-metadata:s:s:0",
                 "title=English",
                 "-metadata:s:s:0",
                 "language=eng",
+                "-metadata:s:s:0",
+                "custom=subtitle-custom",
                 "-disposition:v:0",
                 "default",
+                "-disposition:v:1",
+                "0",
                 "-disposition:s:0",
                 "forced",
                 "-attach",
@@ -97,9 +140,123 @@ class RealRemuxIntegrationTests(unittest.TestCase):
                 "mimetype=text/plain",
                 "-metadata:s:t",
                 "filename=notes.txt",
+                "-metadata:s:t",
+                "custom=attachment-custom",
                 "-f",
                 "matroska",
                 str(cls.fixture),
+            ],
+            cwd=cls.root,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        cls.cover_fixture = cls.root / "cover-fixture.mp4"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x48:r=10:d=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=blue:s=16x16:r=10:d=0.2",
+                "-i",
+                "cover.png",
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                "-map",
+                "2:v:0",
+                "-map",
+                "3:v:0",
+                "-c:v:0",
+                "mpeg4",
+                "-c:v:1",
+                "mjpeg",
+                "-c:v:2",
+                "png",
+                "-c:a",
+                "aac",
+                "-disposition:v:2",
+                "attached_pic",
+                "-metadata",
+                "title=Release.Name.2020.1080p",
+                "-metadata",
+                "comment=delete me",
+                "-metadata:s:v:0",
+                "title=Release.Name.2020.1080p",
+                "-metadata:s:v:0",
+                "custom=video-custom",
+                "-metadata:s:v:0",
+                "encoder=evil-video",
+                "-metadata:s:v:1",
+                "title=MJPEG Video",
+                "-metadata:s:v:1",
+                "custom=mjpeg-custom",
+                "-metadata:s:v:1",
+                "encoder=evil-mjpeg",
+                "-metadata:s:a:0",
+                "title=Main Audio",
+                "-f",
+                "mp4",
+                str(cls.cover_fixture),
+            ],
+            cwd=cls.root,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        cls.data_fixture = cls.root / "data-fixture.mov"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x48:r=10:d=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                "-c:v",
+                "mpeg4",
+                "-c:a",
+                "aac",
+                "-timecode",
+                "01:00:00:00",
+                "-metadata",
+                "title=Release.Name.2020.1080p",
+                "-metadata",
+                "comment=delete me",
+                "-metadata:s:v:0",
+                "title=Release.Name.2020.1080p",
+                "-metadata:s:v:0",
+                "encoder=evil-video",
+                "-metadata:s:a:0",
+                "title=Main Audio",
+                "-metadata:s:a:0",
+                "encoder=evil-audio",
+                "-f",
+                "mov",
+                str(cls.data_fixture),
             ],
             cwd=cls.root,
             check=True,
@@ -111,9 +268,14 @@ class RealRemuxIntegrationTests(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls.temporary.cleanup()
 
-    def copy_fixture(self, name: str) -> Path:
+    def copy_fixture(
+        self,
+        name: str,
+        *,
+        source: Path | None = None,
+    ) -> Path:
         destination = self.root / name
-        shutil.copy2(self.fixture, destination)
+        shutil.copy2(source or self.fixture, destination)
         return destination
 
     def probe(self, path: Path) -> dict[str, Any]:
@@ -194,10 +356,24 @@ class RealRemuxIntegrationTests(unittest.TestCase):
             self.stream_structure(before),
         )
         self.assertEqual(after["streams"][0]["disposition"]["default"], 1)
-        self.assertEqual(after["streams"][2]["disposition"]["forced"], 1)
-        attachment = after["streams"][3]
+        subtitle = self.stream_by_type(after, "subtitle")
+        self.assertEqual(subtitle["disposition"]["forced"], 1)
+        attachment = self.stream_by_type(after, "attachment")
         self.assertEqual(attachment["tags"]["filename"], "notes.txt")
         self.assertEqual(attachment["tags"]["mimetype"], "text/plain")
+        mjpeg = next(
+            stream
+            for stream in after["streams"]
+            if stream.get("codec_name") == "mjpeg"
+        )
+        self.assertEqual(mjpeg["tags"]["title"], "MJPEG Video")
+        for stream in after["streams"]:
+            tags = {
+                key.casefold(): value
+                for key, value in stream.get("tags", {}).items()
+            }
+            self.assertNotIn("custom", tags)
+            self.assertNotIn("encoder", tags)
         self.assertEqual(
             [
                 (chapter["start_time"], chapter["end_time"])
@@ -212,6 +388,80 @@ class RealRemuxIntegrationTests(unittest.TestCase):
             after["chapters"][0]["tags"]["title"],
             "Chapter One",
         )
+        format_tags = {
+            key.casefold(): value
+            for key, value in after["format"].get("tags", {}).items()
+        }
+        self.assertNotIn("title", format_tags)
+        self.assertNotIn("comment", format_tags)
+
+    def test_strip_preserves_attached_cover_and_mjpeg_video(self) -> None:
+        source = self.copy_fixture(
+            "Cover.2020.1080p.BRRip.x264-GROUP.mp4",
+            source=self.cover_fixture,
+        )
+        before = self.probe(source)
+
+        execute_strip_plan(
+            build_strip_plan(source, StripOptions(keep=False))
+        )
+
+        after = self.probe(source)
+        self.assertEqual(
+            self.stream_structure(after),
+            self.stream_structure(before),
+        )
+        cover = next(
+            stream
+            for stream in after["streams"]
+            if stream["disposition"]["attached_pic"]
+        )
+        self.assertEqual(cover["codec_name"], "png")
+        self.assertNotIn("title", cover.get("tags", {}))
+        mjpeg = next(
+            stream
+            for stream in after["streams"]
+            if stream.get("codec_name") == "mjpeg"
+        )
+        self.assertFalse(mjpeg["disposition"]["attached_pic"])
+        for stream in after["streams"]:
+            tags = {
+                key.casefold(): value
+                for key, value in stream.get("tags", {}).items()
+            }
+            self.assertNotIn("custom", tags)
+            self.assertNotIn("encoder", tags)
+        format_tags = {
+            key.casefold(): value
+            for key, value in after["format"].get("tags", {}).items()
+        }
+        self.assertNotIn("title", format_tags)
+        self.assertNotIn("comment", format_tags)
+
+    def test_strip_preserves_data_streams(self) -> None:
+        source = self.copy_fixture(
+            "Data.2020.1080p.BRRip.x264-GROUP.mov",
+            source=self.data_fixture,
+        )
+        before = self.probe(source)
+
+        execute_strip_plan(
+            build_strip_plan(source, StripOptions(keep=False))
+        )
+
+        after = self.probe(source)
+        self.assertEqual(
+            self.stream_structure(after),
+            self.stream_structure(before),
+        )
+        data = self.stream_by_type(after, "data")
+        self.assertEqual(data["codec_tag_string"], "tmcd")
+        data_tags = {
+            key.casefold(): value
+            for key, value in data.get("tags", {}).items()
+        }
+        self.assertNotIn("language", data_tags)
+        self.assertNotIn("custom", data_tags)
         format_tags = {
             key.casefold(): value
             for key, value in after["format"].get("tags", {}).items()
@@ -249,7 +499,12 @@ class RealRemuxIntegrationTests(unittest.TestCase):
             [stream.get("tags", {}).get("language") for stream in subtitles],
         )
         self.assertEqual(after["streams"][0]["disposition"]["default"], 1)
-        self.assertEqual(after["streams"][2]["disposition"]["forced"], 1)
+        forced = [
+            stream
+            for stream in subtitles
+            if stream["disposition"]["forced"]
+        ]
+        self.assertEqual(len(forced), 1)
         attachment = self.stream_by_type(after, "attachment")
         self.assertEqual(attachment["tags"]["filename"], "notes.txt")
         self.assertEqual(attachment["tags"]["mimetype"], "text/plain")

@@ -471,6 +471,28 @@ class TmdbTests(unittest.TestCase):
                 LookupQuery("tv", "Show", season=1, episode=2),
             )
 
+    def test_accepts_blank_episode_title(self) -> None:
+        http = FakeHttp()
+
+        def handler(url, headers):
+            path = urllib.parse.urlsplit(url).path
+            if path == "/3/tv/1":
+                return {"name": "Show", "first_air_date": "2020-01-01"}
+            if path == "/3/tv/1/season/1":
+                return {"episodes": [{"episode_number": 1, "name": "  "}]}
+            raise AssertionError(path)
+
+        http.json_handler = handler
+        provider = TmdbProvider(api_key="key", http=http)
+
+        result = provider.details(
+            ProviderMatch("tmdb", "1", "Show"),
+            LookupQuery("tv", "Show", season=1, episode=1),
+        )
+
+        self.assertIsNone(result.episode_title)
+        self.assertEqual(result.display_title, "Show (2020) S01E01")
+
 
 class TvdbTests(unittest.TestCase):
     def test_logs_in_and_resolves_episode(self) -> None:
@@ -576,6 +598,160 @@ class TvdbTests(unittest.TestCase):
         self.assertEqual(second.episode_title, "Season 1 Episode 2")
         self.assertEqual(third.episode_title, "Season 2")
         self.assertEqual(calls, {"series": 1, "episodes": 2})
+
+    def test_follows_and_caches_episode_pagination(self) -> None:
+        http = FakeHttp()
+        pages: list[int] = []
+
+        def handler(url, headers):
+            path = urllib.parse.urlsplit(url).path
+            if path == "/v4/login":
+                return {"data": {"token": "jwt"}}
+            if path == "/v4/series/90001/extended":
+                return {"data": {"name": "Example Drama", "year": "2008"}}
+            if path == "/v4/series/90001/episodes/default":
+                page = int(
+                    urllib.parse.parse_qs(
+                        urllib.parse.urlsplit(url).query
+                    ).get("page", ["0"])[0]
+                )
+                pages.append(page)
+                if page == 0:
+                    return {
+                        "data": {
+                            "episodes": [
+                                {
+                                    "seasonNumber": 1,
+                                    "number": 1,
+                                    "name": "Pilot",
+                                }
+                            ],
+                            "links": {
+                                "next": (
+                                    "https://api4.thetvdb.com/v4/series/"
+                                    "90001/episodes/default"
+                                    "?page=1&season=1"
+                                )
+                            },
+                        }
+                    }
+                return {
+                    "data": {
+                        "episodes": [
+                            {
+                                "seasonNumber": 1,
+                                "number": 5,
+                                "name": "Example Matter",
+                            }
+                        ],
+                        "links": {"next": None},
+                    }
+                }
+            raise AssertionError(path)
+
+        http.json_handler = handler
+        provider = TvdbProvider(api_key="key", http=http)
+        match = ProviderMatch("tvdb", "90001", "Example Drama", 2008)
+        query = LookupQuery("tv", "Example Drama", season=1, episode=5)
+
+        first = provider.details(match, query)
+        second = provider.details(match, query)
+
+        self.assertEqual(first.episode_title, "Example Matter")
+        self.assertEqual(second.episode_title, "Example Matter")
+        self.assertEqual(pages, [0, 1])
+
+    def test_rejects_repeated_or_malformed_episode_pagination(self) -> None:
+        for next_link in (
+            "https://api4.thetvdb.com/v4/series/90001/episodes/default"
+            "?page=1&season=1",
+            123,
+        ):
+            with self.subTest(next_link=next_link):
+                http = FakeHttp()
+                calls = {"pages": 0}
+
+                def handler(url, headers):
+                    path = urllib.parse.urlsplit(url).path
+                    if path == "/v4/login":
+                        return {"data": {"token": "jwt"}}
+                    if path == "/v4/series/90001/extended":
+                        return {
+                            "data": {"name": "Example Drama", "year": "2008"}
+                        }
+                    if path == "/v4/series/90001/episodes/default":
+                        calls["pages"] += 1
+                        return {
+                            "data": {
+                                "episodes": [
+                                    {
+                                        "seasonNumber": 1,
+                                        "number": 1,
+                                        "name": "Pilot",
+                                    }
+                                ],
+                                "links": {"next": next_link},
+                            }
+                        }
+                    raise AssertionError(path)
+
+                http.json_handler = handler
+                provider = TvdbProvider(api_key="key", http=http)
+                match = ProviderMatch(
+                    "tvdb",
+                    "90001",
+                    "Example Drama",
+                    2008,
+                )
+                query = LookupQuery(
+                    "tv",
+                    "Example Drama",
+                    season=1,
+                    episode=2,
+                )
+
+                with self.assertRaisesRegex(
+                    ProviderRequestError,
+                    "pagination|next page",
+                ):
+                    provider.details(match, query)
+
+    def test_accepts_blank_episode_title(self) -> None:
+        http = FakeHttp()
+
+        def handler(url, headers):
+            path = urllib.parse.urlsplit(url).path
+            if path == "/v4/login":
+                return {"data": {"token": "jwt"}}
+            if path == "/v4/series/90001/extended":
+                return {"data": {"name": "Example Drama", "year": "2008"}}
+            if path == "/v4/series/90001/episodes/default":
+                return {
+                    "data": {
+                        "episodes": [
+                            {
+                                "seasonNumber": 1,
+                                "number": 1,
+                                "name": "",
+                            }
+                        ]
+                    }
+                }
+            raise AssertionError(path)
+
+        http.json_handler = handler
+        provider = TvdbProvider(api_key="key", http=http)
+
+        result = provider.details(
+            ProviderMatch("tvdb", "90001", "Example Drama", 2008),
+            LookupQuery("tv", "Example Drama", season=1, episode=1),
+        )
+
+        self.assertIsNone(result.episode_title)
+        self.assertEqual(
+            result.display_title,
+            "Example Drama (2008) S01E01",
+        )
 
     def test_reauthenticates_once_after_401(self) -> None:
         http = FakeHttp()
@@ -1100,6 +1276,17 @@ class WebFallbackTests(unittest.TestCase):
       </script>
     </head></html>
     """
+    TMDB_TV_BLANK_EPISODE = """
+    <html><head>
+      <script type="application/ld+json">
+      {"@graph": [
+        {"@type": "TVSeries", "name": "Show", "startDate": "2020-01-01"},
+        {"@type": "TVEpisode", "name": "", "episodeNumber": 2,
+         "partOfSeason": {"seasonNumber": 1}}
+      ]}
+      </script>
+    </head></html>
+    """
     TMDB_MOVIE_CDATA = """
     <html><head>
       <script type="application/ld+json">
@@ -1206,6 +1393,19 @@ class WebFallbackTests(unittest.TestCase):
         )
 
         self.assertEqual(result.display_title, "Show (2020) S01E02 - Pilot")
+
+    def test_accepts_blank_web_episode_title(self) -> None:
+        http = FakeHttp()
+        http.text_handler = lambda url, headers: self.TMDB_TV_BLANK_EPISODE
+        provider = PublicPageProvider("tmdb", "tv", http=http)
+
+        result = provider.details(
+            ProviderMatch("tmdb-web", "1", "Show", 2020),
+            LookupQuery("tv", "Show", season=1, episode=2),
+        )
+
+        self.assertIsNone(result.episode_title)
+        self.assertEqual(result.display_title, "Show (2020) S01E02")
 
     def test_javascript_only_or_blocked_pages_yield_no_match(self) -> None:
         http = FakeHttp()
@@ -1597,6 +1797,21 @@ class HttpClientTests(unittest.TestCase):
         ), patch("media_tool.lookup._MAX_RESPONSE_BYTES", 5):
             with self.assertRaisesRegex(ProviderRequestError, "too large"):
                 HttpClient().get_text("https://example.test/a")
+
+    def test_wraps_unknown_response_charset(self) -> None:
+        with patch(
+            "media_tool.lookup.urllib.request.urlopen",
+            return_value=self.Response(b"{}", charset="not-a-charset"),
+        ):
+            with self.assertRaisesRegex(
+                ProviderRequestError,
+                "unknown response charset",
+            ) as raised:
+                HttpClient().get_text(
+                    "https://example.test/a?secret=value"
+                )
+
+        self.assertNotIn("secret", str(raised.exception))
 
 
 if __name__ == "__main__":

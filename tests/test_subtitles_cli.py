@@ -6,14 +6,20 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Sequence
+from unittest.mock import patch
+
+from media_tool.subtitles_cli import _parser
+from media_tool.subtitles_cli import main as subtitles_main
 
 MODULE = "media_tool.subtitles_cli"
 
@@ -337,6 +343,31 @@ output.write_bytes(b"remuxed media")
 
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("unsupported input container", result.stderr)
+
+    def test_rejects_avi_output_container(self) -> None:
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as raised:
+                _parser().parse_args(
+                    ["--container", "avi", "Movie.mkv"]
+                )
+
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("invalid choice", stderr.getvalue())
+
+    def test_reports_path_resolution_failure(self) -> None:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with patch(
+            "media_tool.subtitles_cli.build_embed_plan",
+            side_effect=RuntimeError("symlink loop"),
+        ), redirect_stdout(stdout), redirect_stderr(stderr):
+            status = subtitles_main(["/media/Movie.mkv"])
+
+        self.assertEqual(status, 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("cannot prepare subtitle plan", stderr.getvalue())
+        self.assertIn("symlink loop", stderr.getvalue())
 
 
 if __name__ == "__main__":

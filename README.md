@@ -19,7 +19,7 @@ options:
 ```
 
 ```txt
-usage: media-tool prepare [-h] --type {movie,tv,tvshow} [--lookup] [--provider {tmdb,tvdb}] [--web-fallback] [-k] [--debug] [-c {avi,m4v,mkv,mp4}] [-f] [-n] [-l LANGUAGE] [target]
+usage: media-tool prepare [-h] --type {movie,tv,tvshow} [--lookup] [--provider {tmdb,tvdb}] [--web-fallback] [-k] [--debug] [-c {m4v,mkv,mp4}] [-f] [-n] [-l LANGUAGE] [target]
 
 Rename media, strip metadata, and embed companion subtitles.
 
@@ -36,7 +36,7 @@ options:
   --web-fallback        try static public provider pages when the API is unavailable
   -k, --keep, --backup  retain a run-level backup after a successful prepare
   --debug               enable debug logging and preserve failed outputs
-  -c, --container {avi,m4v,mkv,mp4}
+  -c, --container {m4v,mkv,mp4}
                         subtitle output container; defaults to the input container
   -f, --force           replace all existing subtitle streams
   -n, --nodefault       do not mark any subtitle stream as default
@@ -78,7 +78,7 @@ options:
 ```
 
 ```txt
-usage: media-tool subtitles [-h] [-c {avi,m4v,mkv,mp4}] [-f] [-n] [-l LANGUAGE] [--backup] [--debug] video
+usage: media-tool subtitles [-h] [-c {m4v,mkv,mp4}] [-f] [-n] [-l LANGUAGE] [--backup] [--debug] video
 
 Embed companion subtitles into a video file.
 
@@ -87,7 +87,7 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
-  -c, --container {avi,m4v,mkv,mp4}
+  -c, --container {m4v,mkv,mp4}
                         output container; defaults to the input container
   -f, --force           replace all existing subtitle streams
   -n, --nodefault       do not mark any subtitle stream as default

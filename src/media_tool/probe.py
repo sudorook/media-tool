@@ -36,7 +36,7 @@ _CHANNELS_BY_COUNT = {
     7: "6.1",
     8: "7.1",
 }
-_RESOLUTION_TOLERANCE = 1.10
+_RESOLUTION_TOLERANCE = 1.15
 _RESOLUTION_DIMENSION_TOLERANCE = 0.02
 _PROBE_TIMEOUT_SECONDS = 30
 _RESOLUTION_CLASSES = (
@@ -382,17 +382,17 @@ def _format_resolution(stream: StreamInfo) -> str:
     for _, height, label in _RESOLUTION_CLASSES:
         if _matches_reference_dimension(stream.height, height):
             return label
-    for width, _, label in _RESOLUTION_CLASSES:
-        if _matches_reference_dimension(stream.width, width):
-            return label
 
+    # Fall back to the first height class whose bounded frame dimensions fit.
+    # The tolerance keeps cropped or slightly tall standard-width variants in
+    # their class while 4:3 frames move up to the matching height class.
     for width, height, label in _RESOLUTION_CLASSES:
         if (
             stream.width <= width * _RESOLUTION_TOLERANCE
             and stream.height <= height * _RESOLUTION_TOLERANCE
         ):
             return label
-    return _RESOLUTION_CLASSES[-1][2]
+    raise MediaProbeError("video resolution is above the supported 8K class")
 
 
 def format_version_label(info: MediaInfo) -> str:

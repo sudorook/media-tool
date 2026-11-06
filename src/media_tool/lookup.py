@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import builtins
 import json
 import os
 import re
@@ -240,7 +241,7 @@ class HttpClient:
             )
         try:
             return data.decode(charset, errors="replace")
-        except LookupError as error:
+        except builtins.LookupError as error:
             raise ProviderRequestError(
                 f"unknown response charset from {_safe_url(url)}"
             ) from error
@@ -310,6 +311,15 @@ def _year(value: object, context: str) -> int | None:
 
 def _provider_title(value: object, context: str) -> str:
     title = _required_str(value, context)
+    if "\x00" in title:
+        raise ProviderRequestError(f"{context} contains NUL")
+    return title
+
+
+def _optional_provider_title(value: object, context: str) -> str | None:
+    title = _optional_str(value, context)
+    if title is None:
+        return None
     if "\x00" in title:
         raise ProviderRequestError(f"{context} contains NUL")
     return title
@@ -508,7 +518,7 @@ class TmdbProvider(Provider):
                 ),
                 season=query.season,
                 episode=query.episode,
-                episode_title=_provider_title(
+                episode_title=_optional_provider_title(
                     episode.get("name"),
                     "TMDB episode title",
                 ),
@@ -566,7 +576,10 @@ class TvdbProvider(Provider):
         parameters: Mapping[str, object] | None = None,
     ) -> Any:
         token = self._token or self._login()
-        url = f"{_TVDB_BASE}{path}"
+        if path.startswith(("http://", "https://")):
+            url = path
+        else:
+            url = f"{_TVDB_BASE}{path}"
         if parameters:
             url = f"{url}?{urllib.parse.urlencode(parameters)}"
         headers = {
@@ -647,24 +660,48 @@ class TvdbProvider(Provider):
         season_key = (match.identifier, query.season)
         episodes = self._season_episodes.get(season_key)
         if episodes is None:
-            payload = _require_object(
-                self._json(
-                    f"/series/{match.identifier}/episodes/default",
-                    {"page": 0, "season": query.season},
-                ),
-                "TVDB episode response",
-            )
-            episode_data = _require_object(
-                payload.get("data"),
-                "TVDB episode data",
-            )
-            episodes = tuple(
-                _require_object(raw, "TVDB episode")
-                for raw in _require_list(
-                    episode_data.get("episodes"),
-                    "TVDB episodes",
+            collected: list[Mapping[str, Any]] = []
+            next_url: str | None = None
+            followed: set[str] = set()
+            while True:
+                if next_url is None:
+                    payload = self._json(
+                        f"/series/{match.identifier}/episodes/default",
+                        {"page": 0, "season": query.season},
+                    )
+                else:
+                    if next_url in followed:
+                        raise ProviderRequestError(
+                            "TVDB episode pagination repeats a page"
+                        )
+                    followed.add(next_url)
+                    payload = self._json(next_url)
+                response = _require_object(
+                    payload,
+                    "TVDB episode response",
                 )
-            )
+                episode_data = _require_object(
+                    response.get("data"),
+                    "TVDB episode data",
+                )
+                collected.extend(
+                    _require_object(raw, "TVDB episode")
+                    for raw in _require_list(
+                        episode_data.get("episodes"),
+                        "TVDB episodes",
+                    )
+                )
+                links_value = episode_data.get("links")
+                if links_value is None:
+                    break
+                links = _require_object(
+                    links_value,
+                    "TVDB episode links",
+                )
+                next_url = _tvdb_next_page(links.get("next"))
+                if next_url is None:
+                    break
+            episodes = tuple(collected)
             self._season_episodes[season_key] = episodes
 
         for episode in episodes:
@@ -691,7 +728,7 @@ class TvdbProvider(Provider):
                 year=_year(series_data.get("year"), "TVDB series year"),
                 season=query.season,
                 episode=query.episode,
-                episode_title=_provider_title(
+                episode_title=_optional_provider_title(
                     episode.get("name"),
                     "TVDB episode title",
                 ),
@@ -699,6 +736,21 @@ class TvdbProvider(Provider):
         raise LookupError(
             f"TVDB has no episode {query.season}x{query.episode}"
         )
+
+
+def _tvdb_next_page(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ProviderRequestError("TVDB next page link is invalid")
+    link = value.strip()
+    target = urllib.parse.urlsplit(link)
+    base = urllib.parse.urlsplit(_TVDB_BASE)
+    if target.scheme != base.scheme or target.netloc != base.netloc:
+        raise ProviderRequestError(
+            "TVDB next page link has an unexpected origin"
+        )
+    return link
 
 
 def _tvdb_identifier(item: Mapping[str, Any]) -> str | None:
@@ -1017,7 +1069,7 @@ class PublicPageProvider(Provider):
             year=year,
             season=query.season,
             episode=query.episode,
-            episode_title=_provider_title(
+            episode_title=_optional_provider_title(
                 episode.get("name"),
                 "web episode title",
             ),

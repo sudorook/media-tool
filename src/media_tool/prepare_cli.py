@@ -97,7 +97,7 @@ def _parser(prog: str = "prepare") -> argparse.ArgumentParser:
     parser.add_argument(
         "-c",
         "--container",
-        choices=("avi", "m4v", "mkv", "mp4"),
+        choices=("m4v", "mkv", "mp4"),
         help="subtitle output container; defaults to the input container",
     )
     parser.add_argument(

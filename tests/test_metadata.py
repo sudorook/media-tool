@@ -120,6 +120,7 @@ class PlanTests(unittest.TestCase):
             ("movie.webm", "matroska,webm", "video", "webm"),
             ("movie.mp4", "mov,mp4,m4a,3gp,3g2,mj2", "video", "mp4"),
             ("movie.m4v", "mov,mp4,m4a,3gp,3g2,mj2", "video", "mp4"),
+            ("movie.mov", "mov,mp4,m4a,3gp,3g2,mj2", "video", "mov"),
             ("movie.avi", "avi", "video", "avi"),
             ("poster.jpg", "image2", "image", "image"),
             ("poster.JPEG", "image2", "image", "image"),
@@ -199,7 +200,7 @@ class TitleTests(unittest.TestCase):
                 self.assertEqual(clean_track_title(title, source), expected)
 
     def test_preserves_unrelated_titles_and_escapes_filename(self) -> None:
-        source = Path("Movie [2020]+(Final).mkv")
+        source = Path("Movie+[2020](Final).mkv")
         self.assertEqual(
             clean_track_title("English dialogue", source),
             "English dialogue",
@@ -208,6 +209,28 @@ class TitleTests(unittest.TestCase):
             clean_track_title("Main Feature", source),
             "Main Feature",
         )
+        self.assertEqual(
+            clean_track_title("Movie+[2020](Final)", source),
+            "",
+        )
+        self.assertEqual(
+            clean_track_title("Movie+[2020](Final) Commentary", source),
+            "Movie+[2020](Final) Commentary",
+        )
+
+    def test_only_recognizable_source_release_suffixes_are_removed(self) -> None:
+        source = Path("Movie.2020.mkv")
+        cases = (
+            ("Movie.2020", ""),
+            ("movie.2020", ""),
+            ("Movie.2020.1080p", ""),
+            ("Movie.2020.1080p.BRRip", ""),
+            ("Movie.2020.1080p Commentary", "Movie.2020.1080p Commentary"),
+            ("Movie.2020 Commentary", "Movie.2020 Commentary"),
+        )
+        for title, expected in cases:
+            with self.subTest(title=title):
+                self.assertEqual(clean_track_title(title, source), expected)
 
 
 class CommandTests(unittest.TestCase):
@@ -258,6 +281,18 @@ class CommandTests(unittest.TestCase):
                 "0",
                 "-c",
                 "copy",
+                "-map_metadata:s:v:0",
+                "-1",
+                "-map_metadata:s:v:1",
+                "-1",
+                "-map_metadata:s:a:0",
+                "-1",
+                "-map_metadata:s:s:0",
+                "-1",
+                "-map_metadata:s:d:0",
+                "-1",
+                "-map_metadata:s:a:1",
+                "-1",
                 "-metadata:s:v:0",
                 "language=eng",
                 "-metadata:s:v:0",
@@ -373,6 +408,43 @@ class CommandTests(unittest.TestCase):
         self.assertFalse(
             any(value.startswith("-metadata:s:t:") for value in command)
         )
+
+    def test_mjpeg_video_is_not_treated_as_cover_art(self) -> None:
+        source = Path("/media/Movie.2020.mkv")
+        streams = (
+            make_stream(
+                0,
+                "video",
+                codec_name="mjpeg",
+                title="Main Feature",
+            ),
+            make_stream(
+                1,
+                "video",
+                codec_name="mjpeg",
+                title="Poster",
+                attached_pic=True,
+            ),
+        )
+        plan = make_plan(source, streams=streams)
+
+        command = build_strip_ffmpeg_command(plan)
+
+        self.assertIn(
+            ["-metadata:s:v:0", "title=Main Feature"],
+            [
+                command[index : index + 2]
+                for index in range(len(command) - 1)
+            ],
+        )
+        self.assertNotIn(
+            ["-metadata:s:v:1", "title=Poster"],
+            [
+                command[index : index + 2]
+                for index in range(len(command) - 1)
+            ],
+        )
+        self.assertIn("-map_metadata:s:v:1", command)
 
     def test_uses_source_as_default_destination(self) -> None:
         source = Path("/media/Movie.2020.mp4")

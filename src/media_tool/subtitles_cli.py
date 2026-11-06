@@ -29,7 +29,7 @@ def _parser(prog: str = "add-subtitles") -> argparse.ArgumentParser:
     parser.add_argument(
         "-c",
         "--container",
-        choices=("avi", "m4v", "mkv", "mp4"),
+        choices=("m4v", "mkv", "mp4"),
         help="output container; defaults to the input container",
     )
     parser.add_argument(
@@ -97,7 +97,7 @@ def _embed(arguments: argparse.Namespace) -> int:
 
     try:
         plan = build_embed_plan(arguments.video, options)
-    except OSError as error:
+    except (OSError, RuntimeError) as error:
         print(f"error: cannot prepare subtitle plan: {error}", file=sys.stderr)
         return 1
 

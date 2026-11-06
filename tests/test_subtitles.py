@@ -407,6 +407,30 @@ class PlanningTests(unittest.TestCase):
             self.assertEqual(plan.sources, ())
             self.assertEqual(plan.output, video)
 
+    def test_invalid_output_container_fails_before_noop_return(self) -> None:
+        for container in ("avi", "webm"):
+            with self.subTest(container=container):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    video = root / "Movie.mkv"
+                    video.write_bytes(b"")
+
+                    with patch("media_tool.subtitles.probe_media") as probe:
+                        plan = build_embed_plan(
+                            video,
+                            EmbedOptions(container=container),
+                        )
+
+                    probe.assert_not_called()
+                    self.assertTrue(
+                        any(
+                            "unsupported output container" in error
+                            for error in plan.errors
+                        )
+                    )
+                    self.assertEqual(plan.output, video)
+                    self.assertEqual(plan.output.suffix, ".mkv")
+
     def test_probes_srt_and_selects_mov_text_for_mp4(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -830,12 +854,17 @@ class CommandTests(unittest.TestCase):
 
             command = build_ffmpeg_command(plan)
 
-            self.assertIn("0:v", command)
+            self.assertIn("0", command)
+            self.assertIn("-0:s?", command)
             self.assertIn("filter_units=remove_types=6|39", command)
-            self.assertIn("0:a?", command)
-            self.assertIn("0:t?", command)
+            self.assertIn("-c:t", command)
             self.assertFalse(any(value.startswith("-c:s:") for value in command))
-            self.assertNotIn(("-map", "0"), zip(command, command[1:]))
+            self.assertNotIn(("-map", "0:v"), zip(command, command[1:]))
+            self.assertNotIn(("-map", "0:a?"), zip(command, command[1:]))
+            self.assertNotIn(("-map", "0:t?"), zip(command, command[1:]))
+            self.assertIn(("-map", "0"), zip(command, command[1:]))
+            self.assertIn(("-map_chapters", "0"), zip(command, command[1:]))
+            self.assertIn(("-map_metadata", "0"), zip(command, command[1:]))
 
     def test_default_replaces_existing_default(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -2046,6 +2046,19 @@ class RollbackTests(PrepareHarness):
             self.assertEqual(artifacts[0].read_bytes(), b"failed output")
 
 
+class ContainerArgumentTests(PrepareHarness):
+    def test_avi_output_container_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(SystemExit) as raised:
+                self.run_cli(
+                    Path(directory),
+                    ["--type", "tv", "--container", "avi"],
+                )
+
+        self.assertEqual(raised.exception.code, 2)
+        self.strip.assert_not_called()
+
+
 class LookupTests(PrepareHarness):
     def test_type_is_required(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

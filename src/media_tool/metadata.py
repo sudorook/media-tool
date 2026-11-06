@@ -36,7 +36,6 @@ _PROBE_SIZE = "1G"
 _ANALYZE_DURATION = "1G"
 _IMAGE_SUFFIXES = frozenset({".jpeg", ".jpg"})
 _TEMPORARY_DIRECTORY_PREFIX = ".media-tool-"
-_COVER_CODECS = frozenset({"jpeg", "jpg", "mjpeg", "png"})
 _MP4_FORMATS = frozenset(
     {"3g2", "3gp", "m4a", "m4v", "mj2", "mov", "mp4"}
 )
@@ -95,6 +94,22 @@ _STATIC_TITLE_RULES: tuple[tuple[str, str], ...] = (
 _STATIC_TITLE_PATTERNS = tuple(
     (re.compile(pattern), replacement)
     for pattern, replacement in _STATIC_TITLE_RULES
+)
+_STREAM_SPECIFIER_TYPES = {
+    "attachment": "t",
+    "audio": "a",
+    "data": "d",
+    "subtitle": "s",
+    "video": "v",
+}
+_DYNAMIC_RELEASE_TOKEN = (
+    r"(?:"
+    r"\d{3,4}[pi]|"
+    r"blu-?ray|bdrip|brrip|web-?dl|webrip|hdtv|dvdrip|hdrip|remux|"
+    r"[xh]\.?26[45]|hevc|avc|xvid|divx|"
+    r"aac|ac3|eac3|dts(?:-hd)?|truehd|flac|opus|mp3|"
+    r"\d(?:\.\d)?ch|\d\.\d"
+    r")"
 )
 
 
@@ -163,6 +178,8 @@ def _plan_kind(
         return "image", "image"
     if suffix == ".webm":
         return "video", "webm"
+    if suffix == ".mov":
+        return "video", "mov"
     if "matroska" in formats:
         return "video", "matroska"
     if "webm" in formats:
@@ -215,12 +232,17 @@ def build_strip_plan(
 def _dynamic_title_patterns(source: Path) -> tuple[tuple[re.Pattern[str], str], ...]:
     name = source.stem.replace(" ", ".")
     lowered = name.casefold()
+    release_suffix = (
+        rf"^{re.escape(name)}"
+        rf"(?:[ ._\-]+{_DYNAMIC_RELEASE_TOKEN})*"
+        rf"(?:-[A-Za-z0-9]+)?$"
+    )
     return (
         (
             re.compile(re.escape(lowered) + r".*brrip", re.IGNORECASE),
             "",
         ),
-        (re.compile(re.escape(name) + r".*"), ""),
+        (re.compile(release_suffix, re.IGNORECASE), ""),
         (re.compile(re.escape(name) + r" - YIFY"), ""),
         (re.compile(re.escape(name) + r"\..*-SARTRE"), ""),
         (re.compile(re.escape(name) + r"\..*-WiNTeaM"), ""),
@@ -239,29 +261,25 @@ def clean_track_title(title: str, source: Path) -> str:
 
 
 def _is_cover(stream: StreamInfo) -> bool:
-    if stream.codec_type.casefold() != "video":
-        return False
     return (
-        stream.disposition.attached_pic
-        or (stream.codec_name or "").casefold() in _COVER_CODECS
+        stream.codec_type.casefold() == "video"
+        and stream.disposition.attached_pic
     )
 
 
-def _track_specifiers(
+def _stream_specifiers(
     streams: Sequence[StreamInfo],
-) -> list[tuple[str, int, StreamInfo]]:
-    counters = {"audio": 0, "subtitle": 0, "video": 0}
-    tracks: list[tuple[str, int, StreamInfo]] = []
+) -> list[tuple[str, StreamInfo]]:
+    counters: dict[str, int] = {}
+    specifiers: list[tuple[str, StreamInfo]] = []
     for stream in streams:
-        codec_type = stream.codec_type.casefold()
-        if codec_type not in counters:
+        letter = _STREAM_SPECIFIER_TYPES.get(stream.codec_type.casefold())
+        if letter is None:
             continue
-        counter = counters[codec_type]
-        counters[codec_type] += 1
-        if _is_cover(stream):
-            continue
-        tracks.append((codec_type, counter, stream))
-    return tracks
+        counter = counters.get(letter, 0)
+        counters[letter] = counter + 1
+        specifiers.append((f"{letter}:{counter}", stream))
+    return specifiers
 
 
 def _attachment_mimetype(stream: StreamInfo) -> str:
@@ -309,8 +327,17 @@ def build_strip_ffmpeg_command(
         ]
     )
 
-    for codec_type, counter, stream in _track_specifiers(plan.streams):
-        specifier = f"{codec_type[0]}:{counter}"
+    specifiers = _stream_specifiers(plan.streams)
+    for specifier, _ in specifiers:
+        command.extend([f"-map_metadata:s:{specifier}", "-1"])
+
+    for specifier, stream in specifiers:
+        if stream.codec_type.casefold() not in {
+            "audio",
+            "subtitle",
+            "video",
+        } or _is_cover(stream):
+            continue
         if stream.language:
             command.extend(
                 [

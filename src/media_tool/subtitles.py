@@ -37,7 +37,7 @@ from .naming import (
 from .probe import MediaInfo, StreamInfo, probe_media
 
 _VIDEO_CONTAINERS = frozenset({".avi", ".m4v", ".mkv", ".mp4"})
-_CONTAINER_CHOICES = frozenset({"avi", "m4v", "mkv", "mp4"})
+_CONTAINER_CHOICES = frozenset({"m4v", "mkv", "mp4"})
 _TEMPORARY_DIRECTORY_PREFIX = ".media-tool-"
 _SUBTITLE_DIRECTORIES = frozenset({"subs", "subtitles"})
 _SUBTITLE_SUFFIXES = SUBTITLE_EXTENSIONS | frozenset({".idx"})
@@ -690,16 +690,19 @@ def _is_text_codec_supported_for_mp4(codec: str) -> bool:
     return codec in {"mov_text"}
 
 
+def _requested_output_container(options: EmbedOptions) -> str:
+    requested = (options.container or "").casefold().lstrip(".")
+    if requested and requested not in _CONTAINER_CHOICES:
+        raise SubtitleError(f"unsupported output container {requested!r}")
+    return requested
+
+
 def _output_container(
     video: Path,
     options: EmbedOptions,
     sources: Sequence[SubtitleSource],
 ) -> str:
-    requested = (options.container or "").casefold().lstrip(".")
-    if requested and requested not in _CONTAINER_CHOICES:
-        raise SubtitleError(f"unsupported output container {requested!r}")
-    if requested == "avi":
-        requested = "mkv"
+    requested = _requested_output_container(options)
     if not requested:
         requested = video.suffix.casefold().lstrip(".")
         if requested == "avi":
@@ -724,6 +727,10 @@ def build_embed_plan(
         errors.append(f"input video does not exist: {video_path}")
     if video_path.suffix.casefold() not in _VIDEO_CONTAINERS:
         errors.append(f"unsupported input container: {video_path.suffix!r}")
+    try:
+        _requested_output_container(options)
+    except SubtitleError as error:
+        errors.append(str(error))
 
     default_language = resolve_language(options.default_language)
     if default_language is None:
@@ -994,13 +1001,11 @@ def build_ffmpeg_command(
         command.extend(
             [
                 "-map",
-                "0:v",
+                "0",
+                "-map",
+                "-0:s?",
                 "-bsf:v:0",
                 "filter_units=remove_types=6|39",
-                "-map",
-                "0:a?",
-                "-map",
-                "0:t?",
                 "-c:t",
                 "copy",
             ]
