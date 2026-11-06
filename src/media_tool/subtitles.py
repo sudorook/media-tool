@@ -93,7 +93,7 @@ _IGNORED_PIECES = frozenset(
 _VERSION_RE = re.compile(r"v\d+", re.IGNORECASE)
 _RESOLUTION_RE = re.compile(r"\d{3,4}[pi]", re.IGNORECASE)
 _VERSION_LABEL_RE = re.compile(
-    r"\s+-\s+\d+[pi](?:\s+\d+(?:\.\d+)*ch)?\s*$",
+    r"\s+-\s+\d+[pi](?:\s+\d+(?:\.\d+)*ch\+?)?\s*$",
     re.IGNORECASE,
 )
 _SPLIT_RE = re.compile(r"[\s._()\[\]-]+")

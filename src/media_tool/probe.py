@@ -396,7 +396,11 @@ def _format_resolution(stream: StreamInfo) -> str:
 
 
 def format_version_label(info: MediaInfo) -> str:
-    """Build a Jellyfin movie-version label such as ``1080p 5.1ch``."""
+    """Build a Jellyfin movie-version label such as ``1080p 5.1ch+``.
+
+    A trailing ``+`` indicates that other audio streams use additional
+    channel layouts.
+    """
 
     video = _primary_video(info)
     if video is None:
@@ -408,7 +412,17 @@ def format_version_label(info: MediaInfo) -> str:
 
     audio = _default_audio(info)
     channels = _format_channels(audio) if audio is not None else None
-    return f"{resolution} {channels}" if channels else resolution
+    if channels is None:
+        return resolution
+
+    for stream in info.streams:
+        if stream is audio or stream.codec_type.casefold() != "audio":
+            continue
+        other_channels = _format_channels(stream)
+        if other_channels is not None and other_channels != channels:
+            return f"{resolution} {channels}+"
+
+    return f"{resolution} {channels}"
 
 
 __all__ = [

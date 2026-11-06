@@ -69,7 +69,7 @@ _PROVIDER_SEPARATOR_RE = re.compile(r"[/\\]")
 _TOKEN_RE = re.compile(r"\[[^\]]*\]|\([^()]*\)|[^\s._\-\[\]()]+")
 _EPISODE_PREFIX_RE = re.compile(r"^S\d+E\d+(?=\s|$)", re.IGNORECASE)
 _VERSION_SUFFIX_RE = re.compile(
-    r"\s+-\s+\d+[pi](?:\s+\d+(?:\.\d+)*ch)?\s*$",
+    r"\s+-\s+\d+[pi](?:\s+\d+(?:\.\d+)*ch\+?)?\s*$",
     re.IGNORECASE,
 )
 _YOUTUBE_ID_SUFFIX_RE = re.compile(r"\s*\[[A-Za-z0-9_-]{11}\]\s*$")

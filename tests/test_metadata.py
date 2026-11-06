@@ -213,6 +213,7 @@ class TitleTests(unittest.TestCase):
             ("Movie.2020", ""),
             ("movie.2020", ""),
             ("Movie.2020.1080p", ""),
+            ("Movie.2020.1080p.2.0ch+", ""),
             ("Movie.2020.1080p.BRRip", ""),
             ("Movie.2020.1080p Commentary", "Movie.2020.1080p Commentary"),
             ("Movie.2020 Commentary", "Movie.2020 Commentary"),

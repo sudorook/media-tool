@@ -177,20 +177,28 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(warnings, ())
 
     def test_matches_jellyfin_version_label_base(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            video = root / "Movie (2020) - 1080p 5.1ch.mkv"
-            video.write_bytes(b"")
-            subtitle = root / "Movie (2020).en.srt"
-            subtitle.write_bytes(b"")
+        for name in (
+            "Movie (2020) - 1080p 5.1ch.mkv",
+            "Movie (2020) - 1080p 5.1ch+.mkv",
+        ):
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    video = root / name
+                    video.write_bytes(b"")
+                    subtitle = root / "Movie (2020).en.srt"
+                    subtitle.write_bytes(b"")
 
-            candidates, _ = discover_subtitles(
-                video,
-                default_language=resolve_language("eng"),
-            )
+                    candidates, _ = discover_subtitles(
+                        video,
+                        default_language=resolve_language("eng"),
+                    )
 
-            self.assertEqual([item.path for item in candidates], [subtitle])
-            self.assertEqual(candidates[0].language.code, "en")
+                    self.assertEqual(
+                        [item.path for item in candidates],
+                        [subtitle],
+                    )
+                    self.assertEqual(candidates[0].language.code, "en")
 
     def test_keeps_complete_regional_and_script_tags(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

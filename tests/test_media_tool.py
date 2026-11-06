@@ -481,6 +481,27 @@ class FilenameNormalizationTests(unittest.TestCase):
             "Example Space (1977) - 1080p 5.1ch.mkv",
         )
 
+    def test_movie_version_label_with_alternate_audio_marker_is_idempotent(
+        self,
+    ) -> None:
+        label = "1080p 5.1ch+"
+        expected = "Movie (2020) - 1080p 5.1ch+.mkv"
+        self.assertEqual(
+            normalize_filename("Movie.2020.1080p.mkv", version_label=label),
+            expected,
+        )
+        self.assertEqual(
+            normalize_filename(
+                "Movie (2020) - 720p 2.0ch.mkv",
+                version_label=label,
+            ),
+            expected,
+        )
+        self.assertEqual(
+            normalize_filename(expected, version_label=label),
+            expected,
+        )
+
     def test_year_normalization(self) -> None:
         self.assert_normalizes("Movie.2012.2013.srt", "Movie (2012) 2013.srt")
         self.assert_normalizes("Movie (2012) 2013.srt", "Movie (2012) 2013.srt")

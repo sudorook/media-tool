@@ -108,7 +108,7 @@ _DYNAMIC_RELEASE_TOKEN = (
     r"blu-?ray|bdrip|brrip|web-?dl|webrip|hdtv|dvdrip|hdrip|remux|"
     r"[xh]\.?26[45]|hevc|avc|xvid|divx|"
     r"aac|ac3|eac3|dts(?:-hd)?|truehd|flac|opus|mp3|"
-    r"\d(?:\.\d)?ch|\d\.\d"
+    r"\d(?:\.\d)?ch\+?|\d\.\d"
     r")"
 )
 

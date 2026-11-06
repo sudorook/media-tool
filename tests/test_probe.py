@@ -359,7 +359,118 @@ class VersionLabelTests(unittest.TestCase):
             )
         )
 
-        self.assertEqual(format_version_label(info), "1080p 5.1ch")
+        self.assertEqual(format_version_label(info), "1080p 5.1ch+")
+
+    def test_marks_alternate_channel_layouts(self) -> None:
+        cases = (
+            (
+                "same language with different layouts",
+                (
+                    make_stream(
+                        1,
+                        "audio",
+                        default=True,
+                        channels=2,
+                        channel_layout="stereo",
+                        language="eng",
+                    ),
+                    make_stream(
+                        2,
+                        "audio",
+                        channels=6,
+                        channel_layout="5.1",
+                        language="eng",
+                    ),
+                ),
+                "1080p 2.0ch+",
+            ),
+            (
+                "different languages with the same layout",
+                (
+                    make_stream(
+                        1,
+                        "audio",
+                        default=True,
+                        channels=2,
+                        channel_layout="stereo",
+                        language="eng",
+                    ),
+                    make_stream(
+                        2,
+                        "audio",
+                        channels=2,
+                        channel_layout="stereo",
+                        language="rus",
+                    ),
+                ),
+                "1080p 2.0ch",
+            ),
+            (
+                "different languages and layouts",
+                (
+                    make_stream(
+                        1,
+                        "audio",
+                        default=True,
+                        channels=6,
+                        channel_layout="5.1",
+                        language="eng",
+                    ),
+                    make_stream(
+                        2,
+                        "audio",
+                        channels=2,
+                        channel_layout="stereo",
+                        language="rus",
+                    ),
+                ),
+                "1080p 5.1ch+",
+            ),
+            (
+                "equivalent layout spellings",
+                (
+                    make_stream(
+                        1,
+                        "audio",
+                        default=True,
+                        channels=6,
+                        channel_layout="5.1(side)",
+                        language="eng",
+                    ),
+                    make_stream(
+                        2,
+                        "audio",
+                        channels=6,
+                        language="rus",
+                    ),
+                ),
+                "1080p 5.1ch",
+            ),
+            (
+                "unrecognized alternate layout",
+                (
+                    make_stream(
+                        1,
+                        "audio",
+                        default=True,
+                        channels=2,
+                        channel_layout="stereo",
+                        language="eng",
+                    ),
+                    make_stream(2, "audio", language="rus"),
+                ),
+                "1080p 2.0ch",
+            ),
+        )
+        for name, audio_streams, expected in cases:
+            with self.subTest(name=name):
+                info = MediaInfo(
+                    streams=(
+                        make_stream(0, "video", width=1920, height=1080),
+                        *audio_streams,
+                    )
+                )
+                self.assertEqual(format_version_label(info), expected)
 
     def test_interlaced_video_and_channel_fallback(self) -> None:
         info = MediaInfo(
