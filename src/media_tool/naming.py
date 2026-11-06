@@ -182,6 +182,9 @@ _EDITION_TAGS = frozenset(
         "unrated",
     }
 )
+_STRUCTURAL_TITLE_MARKERS = frozenset(
+    {"book", "chapter", "ep", "episode", "part", "vol", "volume"}
+)
 _RELEASE_TAG_CATEGORIES: dict[str, str] = {
     **{tag: "source" for tag in _SOURCE_TAGS},
     **{tag: "codec" for tag in _CODEC_TAGS},
@@ -733,12 +736,19 @@ def _drop_leading_release_groups(tokens: tuple[_Token, ...]) -> set[int]:
     return dropped
 
 
-def _release_cut(tokens: tuple[_Token, ...], anchor_end: int) -> int:
+def _release_cut(
+    tokens: tuple[_Token, ...],
+    anchor_end: int,
+    *,
+    preserve_edition_titles: bool = False,
+) -> int:
     for index in range(anchor_end, len(tokens)):
         if anchor_end and _is_release_revision(tokens[index]):
             return index
         tag = _release_tag_at(tokens, index)
         if tag is None:
+            continue
+        if preserve_edition_titles and tag.category == "edition":
             continue
         if anchor_end or (
             tag.category in {"codec", "resolution", "source"} and tag.key != "nf"
@@ -820,6 +830,8 @@ def _strip_upload_title_descriptor(value: str) -> str:
     )
     if descriptor_index is None:
         return value
+    if _token_key(tokens[descriptor_index].text) in _STRUCTURAL_TITLE_MARKERS:
+        return value
 
     prefix = value[: tokens[descriptor_index].start].rstrip(_SEPARATORS)
     if not prefix:
@@ -857,7 +869,11 @@ def _format_youtube_marker(match: re.Match[str]) -> str:
     kind = match.group("kind").capitalize()
     value = match.group("value")
     if not value.isdecimal():
-        value = value.capitalize()
+        value = (
+            value.upper()
+            if re.fullmatch(r"[ivxlcdm]+", value, re.IGNORECASE) is not None
+            else value.capitalize()
+        )
     return f"{kind} {value}"
 
 
@@ -989,7 +1005,13 @@ def cleanup_title(
     ]
     anchor_end = max(anchor_candidates, default=0)
 
-    kept = tokens[: _release_cut(tokens, anchor_end)]
+    kept = tokens[
+        : _release_cut(
+            tokens,
+            anchor_end,
+            preserve_edition_titles=is_tv and episode_index is not None,
+        )
+    ]
     if not is_tv and first_year_index is not None:
         language_end = _upload_language_run_end(
             kept,
@@ -1022,16 +1044,27 @@ def cleanup_title(
                     for index in range(candidate_index)
                 )
             ):
+                marker = (
+                    _token_key(kept[candidate_index - 1].text)
+                    if candidate_index > 0
+                    else ""
+                )
+                zero_padded = (
+                    len(candidate.text) > 1 and candidate.text.startswith("0")
+                )
+                if (
+                    not zero_padded
+                    and marker not in {"part", "episode", "ep"}
+                ):
+                    break
                 seasonless_episode_index = candidate_index
-                if candidate_index > 0:
-                    marker = _token_key(kept[candidate_index - 1].text)
-                    if marker in {"part", "episode", "ep"}:
-                        dropped.add(candidate_index - 1)
-                        if (
-                            marker in {"episode", "ep"}
-                            and default_season is not None
-                        ):
-                            seasonless_season = default_season
+                if marker in {"part", "episode", "ep"}:
+                    dropped.add(candidate_index - 1)
+                    if (
+                        marker in {"episode", "ep"}
+                        and default_season is not None
+                    ):
+                        seasonless_season = default_season
             break
     rendered: list[tuple[int, str]] = []
 

@@ -322,6 +322,8 @@ def _prepare(
             for operation in completed
         }
         print(f"Renamed {len(completed)} file(s).")
+        if plan.directory_operations:
+            print(f"Moved {len(plan.directory_operations)} directory(ies).")
 
     subtitle_options = EmbedOptions(
         container=arguments.container,

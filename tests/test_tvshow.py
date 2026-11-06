@@ -33,7 +33,10 @@ class DestinationTests(unittest.TestCase):
 
             self.assertEqual(
                 destination,
-                root / "Show (2020)" / "Season 1" / destination.name,
+                root
+                / "Show (2020)"
+                / "Season 1"
+                / "Show (2020) S01E02 - Title.mkv",
             )
 
     def test_uses_specials_directory_for_season_zero(self) -> None:
@@ -621,6 +624,136 @@ class DestinationTests(unittest.TestCase):
 
             self.assertEqual(destination.path, video)
             self.assertEqual(destination.directory_operations, ())
+
+    def test_library_root_reuses_existing_tagged_show_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            library = Path(directory) / "library"
+            show = library / "Show (2020) [tvdbid-123]"
+            season = show / "Season 1"
+            season.mkdir(parents=True)
+            video = season / "Show.2020.S01E01.mkv"
+            video.write_bytes(b"video")
+            organizer = TvshowOrganizer(library)
+            lookup = lambda title: TitleMetadata(title)
+
+            organizer.analyze((video,), title_lookup=lookup)
+            plan = build_rename_plan(
+                library,
+                is_tv=True,
+                sources=(video,),
+                destination_builder=organizer.destination,
+                title_lookup=lookup,
+            )
+
+            self.assertFalse(plan.errors, plan.errors)
+            self.assertEqual(plan.directory_operations, ())
+            self.assertEqual(
+                plan.operations[0].destination,
+                show / "Season 1" / "Show (2020) S01E01.mkv",
+            )
+
+    def test_library_root_reuses_each_tagged_show_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            library = Path(directory) / "library"
+            shows = {
+                "First Show (2020) [tvdbid-111]": "First.Show.2020.S01E01.mkv",
+                "Second Show (2021) [tvdbid-222]": (
+                    "Second.Show.2021.S01E01.mkv"
+                ),
+            }
+            sources: list[Path] = []
+            for show_name, filename in shows.items():
+                season = library / show_name / "Season 1"
+                season.mkdir(parents=True)
+                source = season / filename
+                source.write_bytes(b"video")
+                sources.append(source)
+            organizer = TvshowOrganizer(library)
+            lookup = lambda title: TitleMetadata(title)
+
+            organizer.analyze(sources, title_lookup=lookup)
+            plan = build_rename_plan(
+                library,
+                is_tv=True,
+                sources=sources,
+                destination_builder=organizer.destination,
+                title_lookup=lookup,
+            )
+
+            self.assertFalse(plan.errors, plan.errors)
+            destinations = {
+                operation.source: operation.destination
+                for operation in plan.operations
+            }
+            self.assertEqual(
+                set(destinations),
+                set(sources),
+            )
+            self.assertEqual(
+                {
+                    destination.parent
+                    for destination in destinations.values()
+                },
+                {
+                    library / "First Show (2020) [tvdbid-111]" / "Season 1",
+                    library / "Second Show (2021) [tvdbid-222]" / "Season 1",
+                },
+            )
+
+    def test_library_root_rejects_collision_in_existing_show_folder(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            library = Path(directory) / "library"
+            show = library / "Show (2020) [tvdbid-123]"
+            season = show / "Season 1"
+            season.mkdir(parents=True)
+            video = season / "Show.2020.S01E02.mkv"
+            video.write_bytes(b"video")
+            destination = season / "Show (2020) S01E02.mkv"
+            destination.write_bytes(b"existing")
+            organizer = TvshowOrganizer(library)
+            lookup = lambda title: TitleMetadata(title)
+
+            organizer.analyze((video,), title_lookup=lookup)
+            plan = build_rename_plan(
+                library,
+                is_tv=True,
+                sources=(video,),
+                destination_builder=organizer.destination,
+                title_lookup=lookup,
+            )
+
+            self.assertTrue(plan.errors)
+            self.assertEqual(video.read_bytes(), b"video")
+            self.assertEqual(destination.read_bytes(), b"existing")
+
+    def test_season_root_reuses_existing_tagged_show_parent(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            show = parent / "Show (2020) [tvdbid-123]"
+            season = show / "Season 1"
+            season.mkdir(parents=True)
+            video = season / "Show.2020.S02E01.mkv"
+            video.write_bytes(b"video")
+            organizer = TvshowOrganizer(season)
+            lookup = lambda title: TitleMetadata(title)
+
+            organizer.analyze((video,), title_lookup=lookup)
+            plan = build_rename_plan(
+                season,
+                is_tv=True,
+                sources=(video,),
+                destination_builder=organizer.destination,
+                title_lookup=lookup,
+            )
+
+            self.assertFalse(plan.errors, plan.errors)
+            self.assertEqual(plan.directory_operations, ())
+            self.assertEqual(
+                plan.operations[0].destination,
+                show / "Season 2" / "Show (2020) S02E01.mkv",
+            )
 
     def test_root_rename_failure_changes_no_files(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

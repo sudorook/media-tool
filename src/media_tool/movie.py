@@ -20,6 +20,7 @@ from .naming import (
 )
 from .organization import (
     FolderOrganizer,
+    existing_identity_directory,
     existing_provider_tag,
     iter_organizable_videos,
     organization_folder,
@@ -72,6 +73,7 @@ class MovieOrganizer(FolderOrganizer):
                     "movie",
                 )
                 identities.add((query.title.casefold(), query.year))
+                root_identities.add((query.title.casefold(), query.year))
             except LookupCancelled:
                 raise
             except (InvalidFilenameError, LookupError):
@@ -111,17 +113,13 @@ class MovieOrganizer(FolderOrganizer):
             self.root_source.name if self.root_source is not None else None
         )
         if existing_name is None:
-            for parent in source.parents:
-                if parent == self.root:
-                    break
-                if title_matches_directory(
-                    parent.name,
-                    query.title,
-                    query.year,
-                    is_tv=False,
-                ):
-                    existing_name = parent.name
-                    break
+            existing_name = existing_identity_directory(
+                self.root,
+                source,
+                query.title,
+                query.year,
+                is_tv=False,
+            )
         movie_folder = organization_folder(
             query.title,
             query.year,

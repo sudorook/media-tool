@@ -206,6 +206,22 @@ class FilenameNormalizationTests(unittest.TestCase):
             "Example Movie - Thriller (2001).mkv",
         )
 
+    def test_dashed_structural_title_with_language_is_preserved(self) -> None:
+        cases = {
+            "Movie - Part Two 2020 English.srt": (
+                "Movie - Part Two (2020).en.srt"
+            ),
+            "Movie - Episode IV 2020 English.srt": (
+                "Movie - Episode IV (2020).en.srt"
+            ),
+            "Movie - Volume 1 2020 English.srt": (
+                "Movie - Volume 1 (2020).en.srt"
+            ),
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assert_normalizes(source, expected)
+
     def test_companion_subtitle_languages(self) -> None:
         self.assert_normalizes("Movie.2020.en.srt", "Movie (2020).en.srt")
         self.assert_normalizes("Movie.2020-en.srt", "Movie (2020).en.srt")
@@ -342,6 +358,9 @@ class FilenameNormalizationTests(unittest.TestCase):
                 "Example Flight ｜ DRAMA ｜ PART TWO [ExAmPlE0015].mkv"
             ): "Example Flight, Part Two.mkv",
             (
+                "Example Flight ｜ DRAMA ｜ PART IV [ExAmPlE0016].mkv"
+            ): "Example Flight, Part IV.mkv",
+            (
                 "Example Sisters (1957) ｜ Episode 1 of ＂The Example Road＂ "
                 "Trilogy ｜ DRAMA ｜ with english subtitles "
                 "[ExAmPlE0017].mkv"
@@ -390,6 +409,26 @@ class FilenameNormalizationTests(unittest.TestCase):
         self.assert_normalizes(
             "Show.S01E01.English.mkv",
             "Show S01E01 English.mkv",
+            is_tv=True,
+        )
+
+    def test_episode_titles_that_look_like_edition_tags_are_preserved(
+        self,
+    ) -> None:
+        cases = {
+            "Show.S01E01.Extended.Family.1080p.mkv": (
+                "Show S01E01 Extended Family.mkv"
+            ),
+            "Show.S01E01.Silence.1080p.mkv": "Show S01E01 Silence.mkv",
+            "Show.S01E01.Radiance.1080p.mkv": "Show S01E01 Radiance.mkv",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assert_normalizes(source, expected, is_tv=True)
+
+        self.assert_normalizes(
+            "Show.S01E01.1080p.WEB-DL.x264-GROUP.mkv",
+            "Show S01E01.mkv",
             is_tv=True,
         )
 
@@ -482,6 +521,15 @@ class FilenameNormalizationTests(unittest.TestCase):
             "Show S02E03.mkv",
             is_tv=True,
         )
+
+    def test_numeric_tv_titles_are_not_seasonless_episodes(self) -> None:
+        cases = {
+            "The 500.mkv": "The 500.mkv",
+            "Example's 11.mkv": "Example's 11.mkv",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assert_normalizes(source, expected, is_tv=True)
 
     def test_tv_generic_episode_markers_use_context(self) -> None:
         self.assert_normalizes(

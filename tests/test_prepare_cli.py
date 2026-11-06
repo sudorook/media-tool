@@ -21,7 +21,11 @@ from media_tool import debugging
 from media_tool.lookup import LookupCancelled
 from media_tool.prepare_cli import _embed_subtitles, _strip, main
 from media_tool.metadata import MetadataExecutionError
-from media_tool.naming import TitleMetadata
+from media_tool.naming import (
+    RenameOperation,
+    RenamePlan,
+    TitleMetadata,
+)
 from media_tool.probe import MediaInfo, StreamInfo
 from media_tool.subtitles import (
     EmbedPlan,
@@ -202,6 +206,38 @@ class TargetFlowTests(PrepareHarness):
             self.assertNotIn("Traceback", stderr)
             self.assertIn("error:", stderr)
             self.assertEqual(video.read_bytes(), b"video")
+
+    def test_reports_directory_only_rename(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Show"
+            destination = root / "Show (2020)"
+            plan = RenamePlan(
+                operations=(),
+                errors=(),
+                directory_operations=(
+                    RenameOperation(source=source, destination=destination),
+                ),
+            )
+
+            with (
+                patch(
+                    "media_tool.prepare_cli.build_organization_plan",
+                    return_value=(plan, None),
+                ),
+                patch(
+                    "media_tool.prepare_cli.execute_rename_plan",
+                    return_value=(),
+                ),
+            ):
+                status, stdout, stderr = self.run_cli(
+                    root,
+                    ["--type", "tv"],
+                )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertIn("Renamed 0 file(s).", stdout)
+            self.assertIn("Moved 1 directory(ies).", stdout)
 
 
 class ConfirmationTests(PrepareHarness):

@@ -172,6 +172,8 @@ def _rename(
 
     debugging.LOGGER.debug("rename: completed %d file(s)", len(completed))
     print(f"Renamed {len(completed)} file(s).")
+    if plan.directory_operations:
+        print(f"Moved {len(plan.directory_operations)} directory(ies).")
     return 0
 
 

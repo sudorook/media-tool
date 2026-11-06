@@ -279,6 +279,60 @@ class MovieRootTests(unittest.TestCase):
                 "notes",
             )
 
+    def test_resolved_identity_reuses_existing_movie_root(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "Example Movie (2020)"
+            root.mkdir()
+            source = root / "Movie.2020.mkv"
+            source.write_bytes(b"video")
+            organizer = MovieOrganizer(root)
+            lookup = lambda title: TitleMetadata("Example Movie (2020)")
+
+            organizer.analyze((source,), title_lookup=lookup)
+            plan = build_rename_plan(
+                root,
+                sources=(source,),
+                destination_builder=organizer.destination,
+                title_lookup=lookup,
+            )
+
+            self.assertFalse(plan.errors, plan.errors)
+            self.assertEqual(plan.directory_operations, ())
+            self.assertEqual(
+                plan.operations[0].destination,
+                root / "Example Movie (2020).mkv",
+            )
+
+    def test_resolved_identity_reuses_tagged_movie_root(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "Example Movie (2020) [tmdbid-123]"
+            root.mkdir()
+            source = root / "Movie.2020.mkv"
+            source.write_bytes(b"video")
+            organizer = MovieOrganizer(root)
+            lookup = lambda title: TitleMetadata(
+                "Example Movie (2020)",
+                "tmdb",
+                "123",
+            )
+
+            organizer.analyze((source,), title_lookup=lookup)
+            plan = build_rename_plan(
+                root,
+                sources=(source,),
+                destination_builder=organizer.destination,
+                title_lookup=lookup,
+            )
+
+            self.assertFalse(plan.errors, plan.errors)
+            self.assertEqual(plan.directory_operations, ())
+            self.assertEqual(
+                plan.operations[0].destination,
+                root / "Example Movie (2020) [tmdbid-123].mkv",
+            )
+
     def test_multiple_movies_do_not_rename_common_parent(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

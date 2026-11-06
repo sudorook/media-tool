@@ -169,6 +169,33 @@ def title_matches_directory(
     )
 
 
+def existing_identity_directory(
+    root: Path,
+    source: Path,
+    title: str,
+    year: int | None,
+    *,
+    is_tv: bool,
+) -> str | None:
+    """Return a matching source ancestor below the target root."""
+
+    try:
+        source.relative_to(root)
+    except ValueError:
+        return None
+    for parent in source.parents:
+        if parent == root:
+            break
+        if title_matches_directory(
+            parent.name,
+            title,
+            year,
+            is_tv=is_tv,
+        ):
+            return parent.name
+    return None
+
+
 def is_season_directory(name: str) -> bool:
     return _SEASON_DIRECTORY_RE.fullmatch(name) is not None
 

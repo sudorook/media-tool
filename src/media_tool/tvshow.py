@@ -20,6 +20,7 @@ from .naming import (
 )
 from .organization import (
     FolderOrganizer,
+    existing_identity_directory,
     is_season_directory,
     iter_organizable_videos,
     organization_folder,
@@ -179,6 +180,14 @@ class TvshowOrganizer(FolderOrganizer):
         existing_name = (
             self.root_source.name if self.root_source is not None else None
         )
+        if existing_name is None:
+            existing_name = existing_identity_directory(
+                self.root,
+                source,
+                query.title,
+                query.year,
+                is_tv=True,
+            )
         show_folder = organization_folder(
             query.title,
             query.year,

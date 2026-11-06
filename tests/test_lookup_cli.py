@@ -20,6 +20,7 @@ from media_tool.lookup import LookupCancelled, LookupError, ProviderMatch
 from media_tool.naming import (
     RenameExecutionError,
     RenameOperation,
+    RenamePlan,
     TitleMetadata,
 )
 from media_tool.rename_workflow import select_provider_match
@@ -93,6 +94,83 @@ class CliHarness(unittest.TestCase):
         finally:
             os.chdir(previous)
         return status, stdout.getvalue(), stderr.getvalue()
+
+
+class RenameReportingTests(CliHarness):
+    def test_reports_directory_only_rename(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Show S01E01.mkv").write_bytes(b"video")
+            source = root / "Show"
+            destination = root / "Show (2020)"
+            plan = RenamePlan(
+                operations=(),
+                errors=(),
+                directory_operations=(
+                    RenameOperation(source=source, destination=destination),
+                ),
+            )
+
+            with (
+                patch(
+                    "media_tool.cli.build_organization_plan",
+                    return_value=(plan, None),
+                ),
+                patch(
+                    "media_tool.cli.execute_rename_plan",
+                    return_value=(),
+                ),
+            ):
+                status, stdout, stderr = self.run_cli(
+                    root,
+                    ["--type", "tv"],
+                )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertIn("Renamed 0 file(s).", stdout)
+            self.assertIn("Moved 1 directory(ies).", stdout)
+
+    def test_reports_mixed_directory_and_file_renames(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Show s01e01.mkv"
+            source.write_bytes(b"video")
+            destination = root / "Show S01E01.mkv"
+            directory_source = root / "Show"
+            directory_destination = root / "Show (2020)"
+            operation = RenameOperation(
+                source=source,
+                destination=destination,
+            )
+            plan = RenamePlan(
+                operations=(operation,),
+                errors=(),
+                directory_operations=(
+                    RenameOperation(
+                        source=directory_source,
+                        destination=directory_destination,
+                    ),
+                ),
+            )
+
+            with (
+                patch(
+                    "media_tool.cli.build_organization_plan",
+                    return_value=(plan, None),
+                ),
+                patch(
+                    "media_tool.cli.execute_rename_plan",
+                    return_value=(operation,),
+                ),
+            ):
+                status, stdout, stderr = self.run_cli(
+                    root,
+                    ["--type", "tv"],
+                )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertIn("Renamed 1 file(s).", stdout)
+            self.assertIn("Moved 1 directory(ies).", stdout)
 
 
 class RenameRollbackTests(CliHarness):

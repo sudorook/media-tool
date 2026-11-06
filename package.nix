@@ -22,6 +22,7 @@ python3Packages.buildPythonApplication {
       ./tests/test_metadata.py
       ./tests/test_metadata_cli.py
       ./tests/test_movie.py
+      ./tests/test_organization.py
       ./tests/test_prepare.py
       ./tests/test_prepare_cli.py
       ./tests/test_prepare_transaction.py
