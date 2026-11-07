@@ -505,6 +505,12 @@ def is_extra_media(filename: str) -> bool:
     tokens = _tokenize(Path(filename).stem)
     if not tokens:
         return False
+    if any(
+        not _is_parenthetical(token)
+        and _parse_episode(token.text) is not None
+        for token in tokens
+    ):
+        return False
 
     anchor_index = next(
         (

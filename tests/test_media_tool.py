@@ -790,6 +790,23 @@ class ExtraMediaClassificationTests(unittest.TestCase):
             with self.subTest(filename=filename):
                 self.assertTrue(is_extra_media(filename))
 
+    def test_explicit_episode_titles_with_extra_words_are_not_extras(
+        self,
+    ) -> None:
+        filenames = (
+            "Example Mystery - S00E04 - First Example Interview.mkv",
+            "Example Mystery - S00E05 - Second Example Interview.mkv",
+            "Example Mystery - S00E06 - Third Example Interview.mkv",
+            (
+                "Example Mystery - S00E35 - Fourth Example Interview for 2016 "
+                "Example Commercial.mkv"
+            ),
+        )
+
+        for filename in filenames:
+            with self.subTest(filename=filename):
+                self.assertFalse(is_extra_media(filename))
+
 
 class RenamePlanTests(unittest.TestCase):
     def test_rejects_existing_destination_before_rename(self) -> None:

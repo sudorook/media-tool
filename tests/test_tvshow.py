@@ -91,6 +91,54 @@ class DestinationTests(unittest.TestCase):
                 / "Example Mystery (1969) S00E01 Pilot.mkv",
             )
 
+    def test_explicit_special_episode_with_extra_title_word_is_looked_up(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "Example Mystery (1969)"
+            specials = root / "Specials"
+            specials.mkdir(parents=True)
+            source = (
+                specials
+                / "Example Mystery - S00E04 - Example Interview.mkv"
+            )
+            source.write_bytes(b"video")
+            organizer = TvshowOrganizer(root)
+            queries: list[str] = []
+
+            def lookup(title: str) -> TitleMetadata:
+                queries.append(title)
+                return TitleMetadata(
+                    "Example Mystery (1969) S00E04 - Example Interview",
+                    "tvdb",
+                    "90008",
+                )
+
+            organizer.analyze((source,), title_lookup=lookup)
+            plan = build_rename_plan(
+                root,
+                is_tv=True,
+                sources=(source,),
+                destination_builder=organizer.destination,
+                title_lookup=lookup,
+                context_fallback=organizer.episode_context,
+            )
+
+            self.assertFalse(plan.errors, plan.errors)
+            self.assertEqual(
+                set(queries),
+                {"Example Mystery S00E04 - Example Interview"},
+            )
+            self.assertEqual(len(plan.operations), 1)
+            canonical = parent / "Example Mystery (1969) [tvdbid-90008]"
+            self.assertEqual(
+                plan.operations[0].destination,
+                canonical
+                / "Specials"
+                / "Example Mystery (1969) S00E04 - Example Interview.mkv",
+            )
+
     def test_series_directory_inherits_show_title_for_lookup(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             parent = Path(directory)
