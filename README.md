@@ -1,111 +1,314 @@
 # Media Tool
 
-Tool for taking media files, cleaning up the file and stream names, and renaming
-them based on their TVDB/TMDB metadata. It also embeds subtitles when present.
+Media Tool renames movie and TV files for Kodi and Jellyfin, organizes them into
+library folders, removes release and encoder metadata from containers, and
+embeds companion subtitles.
 
-## Usage
+The package provides four workflows:
 
-```txt
-usage: media-tool [-h] {prepare,rename,strip,subtitles}
+- `prepare`: rename, strip metadata, and embed subtitles in one run.
+- `rename`: rename files and organize library folders.
+- `strip`: remove metadata from one media or JPEG file.
+- `subtitles`: embed companion subtitles into one video file.
 
-Prepare media or run one normalization, stripping, or subtitle workflow.
+## Requirements
 
-positional arguments:
-  {prepare,rename,strip,subtitles}
-                        workflow to run
+- Python 3.10 or later.
+- FFmpeg, including `ffprobe`, on `PATH`. These programs are used for movie
+  version labels, metadata stripping, and subtitle embedding.
+- ImageMagick on `PATH` for JPEG metadata stripping.
 
-options:
-  -h, --help            show this help message and exit
+The Python package installs `charset-normalizer` and `pycountry` as its
+dependencies.
+
+## Installation
+
+### Python virtual environment
+
+From a source checkout:
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install .
+media-tool --help
 ```
 
-```txt
-usage: media-tool prepare [-h] --type {movie,tv,tvshow} [--lookup] [--provider {tmdb,tvdb}] [--web-fallback] [-k] [--debug] [-c {m4v,mkv,mp4}] [-f] [-n] [-l LANGUAGE] [target]
+The installation creates `media-tool`, `vidname-cleanup`, `strip-metadata`, and
+`add-subtitles` in the virtual environment's `bin` directory.
 
-Rename media, strip metadata, and embed companion subtitles.
+If you use `pipx`, you can install the checkout with:
 
-positional arguments:
-  target                directory tree or video to prepare; defaults to the current directory
-
-options:
-  -h, --help            show this help message and exit
-  --type {movie,tv,tvshow}
-                        media type; movie organizes movies into folders, tv renames in place, and tvshow organizes episodes into show/season folders
-  --lookup              correct titles using an online metadata provider
-  --provider {tmdb,tvdb}
-                        metadata provider; defaults to tmdb for movies and tvdb for tv/tvshow; requires --lookup
-  --web-fallback        try static public provider pages when the API is unavailable
-  -k, --keep, --backup  retain a run-level backup after a successful prepare
-  --debug               enable debug logging and preserve failed outputs
-  -c, --container {m4v,mkv,mp4}
-                        subtitle output container; defaults to the input container
-  -f, --force           replace all existing subtitle streams
-  -n, --nodefault       do not mark any subtitle stream as default
-  -l, --language LANGUAGE
-                        default subtitle language (default: eng)
+```bash
+pipx install .
 ```
 
-```txt
-usage: media-tool rename [-h] --type {movie,tv,tvshow} [--lookup] [--provider {tmdb,tvdb}] [--web-fallback] [--debug] [target]
+### Nix
 
-Normalize media filenames in the current directory tree.
+Build the package and run the result directly:
 
-positional arguments:
-  target                directory tree or video to process; defaults to the current directory
-
-options:
-  -h, --help            show this help message and exit
-  --type {movie,tv,tvshow}
-                        media type; movie organizes movies into folders, tv renames in place, and tvshow organizes episodes into show/season folders
-  --lookup              correct titles using an online metadata provider
-  --provider {tmdb,tvdb}
-                        metadata provider; defaults to tmdb for movies and tvdb for tv/tvshow; requires --lookup
-  --web-fallback        try static public provider pages when the API is unavailable
-  --debug               enable debug logging
+```bash
+nix-build
+./result/bin/media-tool --help
 ```
 
-```txt
-usage: media-tool strip [-h] [-k] [--debug] input
+To enter a shell with the package, FFmpeg, and ImageMagick available:
 
-Remove metadata while preserving media streams.
-
-positional arguments:
-  input                 media or image file to strip
-
-options:
-  -h, --help            show this help message and exit
-  -k, --keep, --backup  retain the original file as a timestamped backup
-  --debug               enable debug logging and preserve failed outputs
+```bash
+nix-shell
+media-tool --help
 ```
 
-```txt
-usage: media-tool subtitles [-h] [-c {m4v,mkv,mp4}] [-f] [-n] [-l LANGUAGE] [--backup] [--debug] video
+## Quick start
 
-Embed companion subtitles into a video file.
+Run a command from the library you want to process, or pass a target path:
 
-positional arguments:
-  video                 video file to remux
-
-options:
-  -h, --help            show this help message and exit
-  -c, --container {m4v,mkv,mp4}
-                        output container; defaults to the input container
-  -f, --force           replace all existing subtitle streams
-  -n, --nodefault       do not mark any subtitle stream as default
-  -l, --language LANGUAGE
-                        default subtitle language (default: eng)
-  --backup              retain the original video and subtitles as a backup
-  --debug               enable debug logging and preserve failed outputs
+```bash
+media-tool prepare --type movie /path/to/movies
+media-tool prepare --type tvshow --lookup /path/to/tv
+media-tool rename --type tv /path/to/show
 ```
+
+`rename` and `prepare` use the current directory when no target is supplied.
+Directory targets are scanned recursively. Hidden files, symlinks, and common
+extras directories such as `Extras`, `Featurettes`, `Samples`, and `Trailers`
+are skipped.
+
+When the rename plan contains changes, both commands print it and wait for
+confirmation. Enter `y` or `yes` to continue. Any other answer cancels without
+changing files.
+
+### Media types
+
+- `movie`: organizes each movie into a folder named from its title and year,
+  then adds a version label based on resolution and audio channels.
+- `tv`: renames episode files in place. Existing directory names are left alone.
+- `tvshow`: organizes episodes into show and season directories.
+
+Movie version labels require `ffprobe`. Online lookup is optional; without
+`--lookup`, titles are normalized from the existing filenames.
+
+## Commands
+
+Run `media-tool <command> --help` for the complete option list.
+
+### prepare
+
+```bash
+media-tool prepare --type {movie,tv,tvshow} [options] [target]
+```
+
+`prepare` performs the rename stage first, then strips metadata and embeds
+subtitles for each primary video. If the planned rename is declined, no later
+stage runs.
+
+The `--type` option selects the organization rules described above. The
+remaining options are:
+
+- `--lookup`: correct titles using an online metadata provider.
+- `--provider {tmdb,tvdb}`: choose the provider. It defaults to TMDB for movies
+  and TVDB for TV. This option requires `--lookup`, and TVDB does not support
+  movies.
+- `--web-fallback`: try public provider pages when the API is unavailable. This
+  option requires `--lookup`.
+- `-c`, `--container {m4v,mkv,mp4}`: choose the container for the subtitle
+  remux. The default is the video's current container, with the exceptions
+  described under `subtitles` below.
+- `-f`, `--force`: replace all existing subtitle streams.
+- `-n`, `--nodefault`: do not mark any subtitle stream as default.
+- `-l`, `--language LANGUAGE`: default language for untagged subtitles. The
+  default is `eng`.
+- `-k`, `--keep`, `--backup`: retain the run-level backup after success.
+- `--debug`: enable debug logging and preserve failed outputs.
+
+Supported input containers are `.avi`, `.m4v`, `.mkv`, and `.mp4`. Matching
+audio and subtitle companion files are moved with their video.
+
+### rename
+
+```bash
+media-tool rename --type {movie,tv,tvshow} [options] [target]
+```
+
+`rename` changes filenames and library directories only. It does not strip
+metadata or embed subtitles. It accepts the same `--type`, `--lookup`,
+`--provider`, `--web-fallback`, and `--debug` options as `prepare`.
+
+Companion audio and subtitle files that share the video's base name are renamed
+with it.
+
+### strip
+
+```bash
+media-tool strip [-k] [--debug] input
+```
+
+`strip` rebuilds a file in place to remove container tags, track titles, and
+release or encoder metadata. Media streams are copied rather than re-encoded. It
+accepts the container formats handled by the metadata planner, including AVI,
+Matroska, MP4, M4V, MOV, and WebM, plus JPEG files with `.jpg` or `.jpeg`
+extensions.
+
+This command changes the input immediately. Use `-k`, `--keep`, or `--backup` to
+retain the original as a timestamped backup after success.
+
+### subtitles
+
+```bash
+media-tool subtitles [-c {m4v,mkv,mp4}] [-f] [-n] [-l LANGUAGE]
+                     [--backup] [--debug] video
+```
+
+`subtitles` finds external subtitles beside the video and in sibling `Subs` or
+`Subtitles` directories. It copies the video and audio streams into a new
+container while adding the subtitle tracks.
+
+When there are subtitles to embed, the command prints the input, output, and
+matched subtitle files, then changes the file without asking for confirmation.
+Use `--backup` to retain the original video and subtitle files after success.
+
+- `-c`, `--container`: choose the output container. The default is the input
+  container, except that AVI video is written as MKV and image subtitles such as
+  PGS or VobSub force MKV output.
+- `-f`, `--force`: replace all existing subtitle streams. If no external
+  subtitles are found, this removes the current subtitle tracks.
+- `-n`, `--nodefault`: do not mark any subtitle stream as default.
+- `-l`, `--language`: default language for untagged subtitles. The default is
+  `eng`.
+- `--backup`: retain the original video and subtitles after success.
+- `--debug`: enable debug logging and preserve failed outputs.
+
+Supported input containers are `.avi`, `.m4v`, `.mkv`, and `.mp4`. If changing
+the container would overwrite an existing file, the command stops with an error.
+
+## Online lookup
+
+Pass `--lookup` to `rename` or `prepare` to fetch canonical titles, years, and
+provider identifiers. Without `--lookup`, no provider request is made.
+
+TMDB credentials can use either a read access token or an API key:
+
+- `TMDB_READ_ACCESS_TOKEN` or `TMDB_READ_ACCESS_TOKEN_FILE`
+- `TMDB_API_KEY` or `TMDB_API_KEY_FILE`
+
+TVDB uses an API key and an optional PIN:
+
+- `TVDB_API_KEY` or `TVDB_API_KEY_FILE`
+- `TVDB_PIN` or `TVDB_PIN_FILE`
+
+The `_FILE` variables point to files containing the value. For each credential,
+Media Tool checks the environment variable first, then the matching `_FILE`
+path, then a default file under `$XDG_CONFIG_HOME/media-tool`. The fallback
+directory is `~/.config/media-tool` when `XDG_CONFIG_HOME` is unset. The default
+credential files are:
+
+- `tmdb-read-access-token`
+- `tmdb-api-key`
+- `tvdb-api-key`
+- `tvdb-pin`
+
+The values are plain text and surrounding whitespace is ignored. Create the
+directory before placing a credential file:
+
+```bash
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/media-tool"
+```
+
+Put only the credential value in the file, with no variable name or quotes.
+
+If a lookup returns more than one possible match, select one by number at the
+prompt. Entering an empty answer cancels the lookup.
+
+`--web-fallback` can be used when API credentials are unavailable or the API
+lookup fails. It still uses the network and is only tried when `--lookup` is
+enabled.
+
+## Output names
+
+Movies are placed in their own directories, and each video gets a version label:
+
+```text
+Movie (2020)/
+  Movie (2020) - 1080p 5.1ch.mkv
+
+Movie (2020) [tmdbid-90011]/
+  Movie (2020) [tmdbid-90011] - 1080p 5.1ch.mkv
+```
+
+Online lookup adds the provider identifier. Existing provider identifiers in
+movie and show directory names are preserved when working offline.
+
+`tvshow` output uses a show directory and season subdirectories. `tv` renames
+episode files without moving them:
+
+```text
+Show (2020) [tvdbid-123]/
+  Season 1/
+    Show (2020) S01E02 - Episode Title.mkv
+```
+
+The movie version label includes the video resolution and, when a default audio
+stream is available, its channel layout. A trailing `+` means at least one other
+audio stream has a different channel layout:
+
+```text
+Movie (2020) [tmdbid-90011] - 1080p 5.1ch+.mkv
+```
+
+The `+` is based on channel layouts, not languages. Several audio tracks with
+the same layout do not add it, and the label does not list every track.
+
+## Subtitle names
+
+Companion subtitles normally share the video's base name:
+
+```text
+Movie (2020) - 1080p 5.1ch.mkv
+Movie (2020) - 1080p 5.1ch.en.srt
+Movie (2020) - 1080p 5.1ch.en.forced.srt
+```
+
+The language and flags after the base name are parsed when possible. Subtitle
+files in a sibling `Subs` or `Subtitles` directory may either share the base
+name or contain only language and flag information.
+
+Supported subtitle files are `.ass`, `.smi`, `.srt`, `.ssa`, `.sub`, `.sup`, and
+`.vtt`. VobSub subtitles use a matching `.idx` and `.sub` pair with the same
+base name. A standalone `.idx` file is ignored.
+
+## Backups and failures
+
+`prepare` snapshots its inputs before stripping and embedding. On failure it
+restores the snapshots and reverses completed renames. On success it removes the
+run backup unless `-k` is supplied. Retained backups are named
+`backup_YYYYMMDD-HHMMSS`.
+
+`strip` and `subtitles` replace files directly but keep temporary backups while
+working. Their backup options retain those files after success. If replacement
+fails after an original has been moved aside, the backup is kept for recovery.
+
+Add `--debug` to a command to write a `debug_YYYYMMDD-HHMMSS` directory with a
+log and preserved failed outputs. The directory is created near the input or
+target.
 
 ## Entry points
 
-The package installs four console commands:
+The unified command is the normal interface:
 
-- `media-tool`: unified dispatcher for the `prepare`, `rename`, `strip`, and
-  `subtitles` subcommands.
-- `vidname-cleanup`: normalize filenames in place.
-- `strip-metadata`: remove metadata while preserving media streams.
-- `add-subtitles`: embed companion subtitle files into a video.
+```text
+media-tool prepare
+media-tool rename
+media-tool strip
+media-tool subtitles
+```
+
+The package also installs these standalone commands:
+
+- `vidname-cleanup`: equivalent to `media-tool rename`; requires `--type`.
+- `strip-metadata`: equivalent to `media-tool strip`.
+- `add-subtitles`: equivalent to `media-tool subtitles`.
+
+There is no standalone command for `prepare`.
 
 ## License
 
@@ -113,6 +316,6 @@ This project is licensed under the GNU General Public License, version 3 or
 later. See [LICENSES/GPL-3.0-or-later.txt](LICENSES/GPL-3.0-or-later.txt) for
 the full license text.
 
-This program is distributed in the hope that it will be useful, but WITHOUT
-ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
-FOR A PARTICULAR PURPOSE.
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE.
