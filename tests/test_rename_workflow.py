@@ -109,6 +109,42 @@ class ProviderSelectionTests(unittest.TestCase):
         self.assertIn("2. Second", stdout.getvalue())
         self.assertIn("Invalid selection.", stderr.getvalue())
 
+    def test_displays_release_date_and_overview(self) -> None:
+        matches = (
+            ProviderMatch(
+                "tmdb",
+                "1001",
+                "Example Feature",
+                2026,
+                release_date="2026-01-10",
+                overview="A synthetic overview for the first release.",
+            ),
+            ProviderMatch(
+                "tmdb",
+                "1002",
+                "Example Feature",
+                2026,
+                release_date="2026-02-20",
+                overview="A synthetic overview for the second release.",
+            ),
+        )
+        stdout = io.StringIO()
+        with patch("builtins.input", return_value="2"), redirect_stdout(stdout):
+            selected = select_provider_match(matches)
+
+        self.assertEqual(selected, matches[1])
+        output = stdout.getvalue()
+        self.assertIn("Released: 2026-01-10", output)
+        self.assertIn("Released: 2026-02-20", output)
+        self.assertIn(
+            "Overview: A synthetic overview for the first release.",
+            output,
+        )
+        self.assertIn(
+            "Overview: A synthetic overview for the second release.",
+            output,
+        )
+
     def test_empty_selection_cancels(self) -> None:
         with patch("builtins.input", return_value=""), redirect_stdout(
             io.StringIO()

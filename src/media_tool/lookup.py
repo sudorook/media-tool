@@ -112,6 +112,8 @@ class ProviderMatch:
     identifier: str
     title: str
     year: int | None = None
+    release_date: str | None = None
+    overview: str | None = None
 
 
 @dataclass(frozen=True)
@@ -452,6 +454,14 @@ class TmdbProvider(Provider):
                             "TMDB result title",
                         ),
                         year=_year(item.get(date_field), "TMDB result year"),
+                        release_date=_optional_provider_title(
+                            item.get(date_field),
+                            "TMDB result release date",
+                        ),
+                        overview=_optional_provider_title(
+                            item.get("overview"),
+                            "TMDB result overview",
+                        ),
                     )
                 )
             return tuple(matches)

@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import textwrap
 from collections.abc import Callable
 from pathlib import Path
 
@@ -85,6 +86,18 @@ def select_provider_match(
             f"  {index}. {match.title}{year} "
             f"[{match.provider}:{match.identifier}]"
         )
+        if match.release_date:
+            print(f"     Released: {match.release_date}")
+        if match.overview:
+            overview_prefix = "     Overview: "
+            print(
+                textwrap.fill(
+                    match.overview,
+                    width=80,
+                    initial_indent=overview_prefix,
+                    subsequent_indent=" " * len(overview_prefix),
+                )
+            )
     while True:
         try:
             answer = input(

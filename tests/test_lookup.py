@@ -221,6 +221,7 @@ class TmdbTests(unittest.TestCase):
                             "id": 90004,
                             "title": "Example Movie",
                             "release_date": "1999-03-31",
+                            "overview": "An example movie.",
                         }
                     ]
                 }
@@ -243,6 +244,8 @@ class TmdbTests(unittest.TestCase):
 
         self.assertEqual(matches[0].identifier, "90004")
         self.assertEqual(matches[0].year, 1999)
+        self.assertEqual(matches[0].release_date, "1999-03-31")
+        self.assertEqual(matches[0].overview, "An example movie.")
         self.assertEqual(result.display_title, "Example Movie (1999)")
         search_url = http.get_json_calls[0][0]
         self.assertIn("year=1999", search_url)
