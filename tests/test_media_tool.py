@@ -634,6 +634,18 @@ class FilenameNormalizationTests(unittest.TestCase):
             "Example Crime (1967).mkv",
         )
 
+    def test_540p_release_metadata_is_removed(self) -> None:
+        self.assert_normalizes(
+            "Example Movie 1998 540p DVDRip H264 GROUP.mp4",
+            "Example Movie (1998).mp4",
+        )
+
+    def test_dotted_plural_acronym_is_preserved(self) -> None:
+        self.assert_normalizes(
+            "A.B.Cs.1999.x264.DVDRip-GROUP.mkv",
+            "A.B.Cs (1999).mkv",
+        )
+
     def test_production_tag_tokens_can_be_title_words(self) -> None:
         # Production matcher tokens only: Silence, Japanese, Radiance, and NF
         # are edition/source tags in naming.py, not incidental media titles.

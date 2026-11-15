@@ -44,6 +44,7 @@ _RESOLUTION_CLASSES = (
     (512, 288, "288p"),
     (640, 360, "360p"),
     (854, 480, "480p"),
+    (960, 540, "540p"),
     (1024, 576, "576p"),
     (1280, 720, "720p"),
     (1920, 1080, "1080p"),
@@ -373,6 +374,14 @@ def _matches_reference_dimension(value: int, reference: int) -> bool:
     return abs(value - reference) <= reference * _RESOLUTION_DIMENSION_TOLERANCE
 
 
+def _width_matches_higher_resolution(width: int, height: int) -> bool:
+    return any(
+        candidate_height > height
+        and _matches_reference_dimension(width, candidate_width)
+        for candidate_width, candidate_height, _ in _RESOLUTION_CLASSES
+    )
+
+
 def _format_resolution(stream: StreamInfo) -> str:
     if stream.width is None or stream.width <= 0:
         raise MediaProbeError("primary video stream has no usable width")
@@ -380,7 +389,16 @@ def _format_resolution(stream: StreamInfo) -> str:
         raise MediaProbeError("primary video stream has no usable height")
 
     for _, height, label in _RESOLUTION_CLASSES:
-        if _matches_reference_dimension(stream.height, height):
+        if stream.height == height:
+            return label
+
+    # Ignore approximate height matches for cropped frames whose width belongs
+    # to a higher standard class, such as 1280x536 cropped from 720p.
+    for _, height, label in _RESOLUTION_CLASSES:
+        if (
+            _matches_reference_dimension(stream.height, height)
+            and not _width_matches_higher_resolution(stream.width, height)
+        ):
             return label
 
     # Fall back to the first height class whose bounded frame dimensions fit.

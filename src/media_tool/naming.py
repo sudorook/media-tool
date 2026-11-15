@@ -158,7 +158,7 @@ _CODEC_TAGS = frozenset(
 )
 _RESOLUTION_TAGS = frozenset(
     f"{height}{suffix}"
-    for height in ("480", "576", "720", "1080", "1440", "2160", "4320")
+    for height in ("480", "540", "576", "720", "1080", "1440", "2160", "4320")
     for suffix in ("i", "p")
 )
 _EDITION_TAGS = frozenset(
@@ -860,6 +860,12 @@ def _render_gap(gap: str) -> str:
     return " "
 
 
+def _is_dotted_acronym_component(value: str) -> bool:
+    return (
+        len(value) == 1 and value.isalpha()
+    ) or re.fullmatch(r"[A-Za-z]s", value) is not None
+
+
 def _recover_mixed_annotation_year(value: str) -> str:
     def replace(match: re.Match[str]) -> str:
         content = match.group(0)[1:-1]
@@ -1113,12 +1119,22 @@ def cleanup_title(
     leading = prefix if prefix.strip() and set(prefix.strip()) <= {"-"} else ""
     result = f"{leading}{first_text}"
     previous_index = first_index
+    previous_text = first_text
     for index, text in rendered[1:]:
         gap = kept[index].gap_before if index == previous_index + 1 else " "
         if index == episode_index:
             gap = " "
-        result = f"{result}{_render_gap(gap)}{text}"
+        if (
+            gap == "."
+            and _is_dotted_acronym_component(previous_text)
+            and _is_dotted_acronym_component(text)
+        ):
+            separator = "."
+        else:
+            separator = _render_gap(gap)
+        result = f"{result}{separator}{text}"
         previous_index = index
+        previous_text = text
 
     return result.strip()
 

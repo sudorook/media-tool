@@ -539,6 +539,8 @@ class VersionLabelTests(unittest.TestCase):
             ((720, 480, "progressive"), "480p"),
             ((640, 480, "progressive"), "480p"),
             ((720, 480, "top_first"), "480i"),
+            ((960, 540, "progressive"), "540p"),
+            ((720, 540, "top_first"), "540i"),
             ((720, 576, "top_first"), "576i"),
             ((1440, 1080, "top_first"), "1080i"),
         )

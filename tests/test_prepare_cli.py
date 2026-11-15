@@ -2073,6 +2073,42 @@ class LookupTests(PrepareHarness):
         self.create.assert_called_once()
         self.assertEqual(self.create.call_args.args, ("movie", "tmdb"))
 
+    def test_strips_540p_release_metadata_before_lookup(self) -> None:
+        service = FakeLookupService()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            filename = "Example Movie 1998 540p DVDRip H264 GROUP.mp4"
+            (root / filename).write_bytes(b"")
+
+            status, stdout, stderr = self.run_cli(
+                root,
+                ["--type", "movie", "--lookup"],
+                service=service,
+            )
+
+        self.assertEqual(status, 0, stderr)
+        self.assertEqual(service.calls, ["Example Movie (1998)"])
+        notice = f"Looking up: {filename} -> Example Movie (1998)\n"
+        self.assertEqual(stdout.count(notice), 1)
+
+    def test_preserves_dotted_acronym_in_lookup(self) -> None:
+        service = FakeLookupService()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            filename = "A.B.Cs.1999.x264.DVDRip-GROUP.mkv"
+            (root / filename).write_bytes(b"")
+
+            status, stdout, stderr = self.run_cli(
+                root,
+                ["--type", "movie", "--lookup"],
+                service=service,
+            )
+
+        self.assertEqual(status, 0, stderr)
+        self.assertEqual(service.calls, ["A.B.Cs (1999)"])
+        notice = f"Looking up: {filename} -> A.B.Cs (1999)\n"
+        self.assertEqual(stdout.count(notice), 1)
+
     def test_cancelled_organizer_lookup_is_not_retried(self) -> None:
         cases = (
             ("movie", "Movie.2020.mkv", ["--type", "movie", "--lookup"]),
