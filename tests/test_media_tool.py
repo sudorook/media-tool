@@ -47,6 +47,17 @@ class LanguageResolutionTests(unittest.TestCase):
         self.assertEqual(resolve_language("English").code, "en")
         self.assertEqual(resolve_language("english").code, "en")
         self.assertIsNone(resolve_language("English HI"))
+        aliases = {
+            "Malay": "ms",
+            "Malaysian": "ms",
+            "Bokmal": "nb",
+            "Bokmål": "nb",
+            "Norwegian Bokmal": "nb",
+            "Greek": "el",
+        }
+        for name, code in aliases.items():
+            with self.subTest(name=name):
+                self.assertEqual(resolve_language(name).code, code)
 
     def test_regional_and_script_tags(self) -> None:
         self.assertEqual(resolve_language("pt-BR").code, "pt-BR")
@@ -1240,7 +1251,10 @@ class RenamePlanTests(unittest.TestCase):
             subtitles = (
                 subs / "2_English.srt",
                 subs / "3_English.srt",
+                subs / "8_Greek.srt",
                 subs / "10_Spanish.srt",
+                subs / "21_Malay.srt",
+                subs / "22_Bokmal.srt",
             )
             video.write_bytes(b"")
             for subtitle in subtitles:
@@ -1270,7 +1284,10 @@ class RenamePlanTests(unittest.TestCase):
                     ),
                     "2_English.srt": "Example Movie (2023).en.2.srt",
                     "3_English.srt": "Example Movie (2023).en.3.srt",
+                    "8_Greek.srt": "Example Movie (2023).el.8.srt",
                     "10_Spanish.srt": "Example Movie (2023).es.10.srt",
+                    "21_Malay.srt": "Example Movie (2023).ms.21.srt",
+                    "22_Bokmal.srt": "Example Movie (2023).nb.22.srt",
                 },
             )
 

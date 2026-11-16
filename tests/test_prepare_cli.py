@@ -890,8 +890,11 @@ class SubtitleFlowTests(PrepareHarness):
             numbers = {
                 "2_English.srt": ("en", "2"),
                 "3_English.srt": ("en", "3"),
+                "8_Greek.srt": ("el", "8"),
                 "10_Spanish.srt": ("es", "10"),
                 "11_Finnish.srt": ("fi", "11"),
+                "21_Malaysian.srt": ("ms", "21"),
+                "22_Bokmal.srt": ("nb", "22"),
             }
             for name in numbers:
                 (subs / name).write_bytes(b"subtitle")

@@ -200,6 +200,12 @@ _SPECIAL_LANGUAGE_ALIASES: dict[str, tuple[str, str | None, str | None]] = {
     "es-la": ("es", "LA", None),
     "chi(traditional)": ("zh", None, "Hant"),
     "chi(simplified)": ("zh", None, "Hans"),
+    "malay": ("ms", None, None),
+    "malaysian": ("ms", None, None),
+    "bokmal": ("nb", None, None),
+    "bokmål": ("nb", None, None),
+    "norwegianbokmal": ("nb", None, None),
+    "greek": ("el", None, None),
 }
 
 
