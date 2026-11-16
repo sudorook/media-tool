@@ -229,6 +229,11 @@ class FilenameNormalizationTests(unittest.TestCase):
         self.assert_normalizes("Movie.English.srt", "Movie.en.srt")
         self.assert_normalizes("Movie.ger.srt", "Movie.de.srt")
 
+    def test_numbered_language_only_subtitles_are_idempotent(self) -> None:
+        for source in ("Movie.en.2.srt", "Movie.es.10.srt"):
+            with self.subTest(source=source):
+                self.assert_normalizes(source, source)
+
     def test_subtitle_full_qualifiers_and_complex_languages(self) -> None:
         cases = {
             "SW-ara-full.srt": "SW.ar.srt",
@@ -1224,6 +1229,49 @@ class RenamePlanTests(unittest.TestCase):
             self.assertEqual(
                 [operation.destination.name for operation in plan.operations],
                 ["Example Comedy S29E04.mkv"],
+            )
+
+    def test_movie_numbered_subtitles_follow_unique_video(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subs = root / "Subs"
+            subs.mkdir()
+            video = root / "Example.Movie.2023.1080p.mkv"
+            subtitles = (
+                subs / "2_English.srt",
+                subs / "3_English.srt",
+                subs / "10_Spanish.srt",
+            )
+            video.write_bytes(b"")
+            for subtitle in subtitles:
+                subtitle.write_bytes(b"subtitle")
+            calls: list[str] = []
+
+            def lookup(title: str) -> str:
+                calls.append(title)
+                return "Example Movie (2023)"
+
+            plan = build_rename_plan(
+                root,
+                title_lookup=lookup,
+                sources=(video, *subtitles),
+            )
+
+            self.assertFalse(plan.errors)
+            self.assertEqual(calls, ["Example Movie (2023)"])
+            self.assertEqual(
+                {
+                    operation.source.name: operation.destination.name
+                    for operation in plan.operations
+                },
+                {
+                    "Example.Movie.2023.1080p.mkv": (
+                        "Example Movie (2023).mkv"
+                    ),
+                    "2_English.srt": "Example Movie (2023).en.2.srt",
+                    "3_English.srt": "Example Movie (2023).en.3.srt",
+                    "10_Spanish.srt": "Example Movie (2023).es.10.srt",
+                },
             )
 
     def test_tv_language_only_subtitles_follow_unique_video(self) -> None:

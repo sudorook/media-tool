@@ -272,6 +272,32 @@ class SingleVideoTests(unittest.TestCase):
                 },
             )
 
+    def test_includes_numbered_language_only_subtitles_for_movie(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subs = root / "Subs"
+            subs.mkdir()
+            video = root / "Movie.2023.mkv"
+            video.write_bytes(b"")
+            names = ("2_English.srt", "3_English.srt", "10_Spanish.srt")
+            for name in names:
+                (subs / name).write_bytes(b"")
+
+            target = resolve_media_target(video)
+
+            self.assertEqual(
+                {
+                    path.relative_to(root).as_posix()
+                    for path in target.sources
+                },
+                {
+                    "Movie.2023.mkv",
+                    "Subs/2_English.srt",
+                    "Subs/3_English.srt",
+                    "Subs/10_Spanish.srt",
+                },
+            )
+
     def test_includes_language_only_subtitles_for_unique_video(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

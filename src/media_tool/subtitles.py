@@ -329,6 +329,16 @@ def _is_ignored_piece(value: str) -> bool:
     )
 
 
+def _is_track_discriminator(parts: Sequence[str]) -> bool:
+    if not parts:
+        return False
+    value = parts[-1]
+    if len(value) > 3 or not value.isdecimal():
+        return False
+    parsed = _extract_language_from_parts(parts)
+    return parsed is not None and parsed[2] != len(parts)
+
+
 def _parse_subtitle_pieces(
     pieces: Sequence[str],
     *,
@@ -355,6 +365,9 @@ def _parse_subtitle_pieces(
             continue
         if key == "default":
             flags.add("default")
+            remaining.pop()
+            continue
+        if _is_track_discriminator(remaining):
             remaining.pop()
             continue
         if _is_ignored_piece(remaining[-1]):

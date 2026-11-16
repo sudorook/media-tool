@@ -708,6 +708,17 @@ def _split_metadata_suffix(
                     flags.append("sdh")
                     end -= 1
                     continue
+            if (
+                _is_numeric_title(token.text)
+                and end > 1
+                and token.gap_before != "-"
+                and _prefix_has_language(
+                    stem[: token.start].rstrip(_SEPARATORS)
+                )
+            ):
+                flags.append(token.text)
+                end -= 1
+                continue
             break
 
     title_and_language = (
@@ -1321,6 +1332,8 @@ def normalize_filename(
 def _language_only_subtitle_companions(
     selected: list[Path],
     normalized_videos: dict[Path, NormalizedFilename],
+    *,
+    is_tv: bool,
 ) -> tuple[dict[Path, NormalizedFilename], set[Path]]:
     video_paths_by_directory: dict[Path, list[Path]] = {}
     for source in selected:
@@ -1362,18 +1375,22 @@ def _language_only_subtitle_companions(
             ambiguous.add(source)
             continue
         video_stem = Path(normalized_video.name).stem
+        companion_parts = [metadata.language.code, *metadata.flags]
         if metadata.title:
-            episode = next(
-                (
-                    parsed
-                    for token in _tokenize(video_stem)
-                    if (parsed := _parse_episode(token.text)) is not None
-                ),
-                None,
-            )
-            if episode is None or int(metadata.title) != episode[1]:
-                continue
-        companion_stem = ".".join((metadata.language.code, *metadata.flags))
+            if is_tv:
+                episode = next(
+                    (
+                        parsed
+                        for token in _tokenize(video_stem)
+                        if (parsed := _parse_episode(token.text)) is not None
+                    ),
+                    None,
+                )
+                if episode is None or int(metadata.title) != episode[1]:
+                    continue
+            else:
+                companion_parts.append(metadata.title)
+        companion_stem = ".".join(companion_parts)
         companions[source] = NormalizedFilename(
             name=f"{video_stem}.{companion_stem}{source.suffix}",
             metadata=normalized_video.metadata,
@@ -1441,7 +1458,11 @@ def build_rename_plan(
             normalized_videos[source] = normalized
 
     companion_overrides, ambiguous_companions = (
-        _language_only_subtitle_companions(selected, normalized_videos)
+        _language_only_subtitle_companions(
+            selected,
+            normalized_videos,
+            is_tv=is_tv,
+        )
     )
 
     for source in selected:

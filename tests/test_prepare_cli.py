@@ -27,6 +27,7 @@ from media_tool.metadata import (
 from media_tool.naming import (
     RenameOperation,
     RenamePlan,
+    parse_subtitle_metadata,
 )
 from media_tool.probe import MediaInfo, StreamInfo
 from media_tool.subtitles import (
@@ -878,6 +879,70 @@ class SubtitleFlowTests(PrepareHarness):
                 [source.path.name for source in plans[0].sources],
                 ["S01E01.en.srt"],
             )
+
+    def test_numbered_movie_subtitles_are_inherited_and_embedded(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subs = root / "Subs"
+            subs.mkdir()
+            video = root / "Example.Movie.2023.1080p.mkv"
+            video.write_bytes(b"video")
+            numbers = {
+                "2_English.srt": ("en", "2"),
+                "3_English.srt": ("en", "3"),
+                "10_Spanish.srt": ("es", "10"),
+                "11_Finnish.srt": ("fi", "11"),
+            }
+            for name in numbers:
+                (subs / name).write_bytes(b"subtitle")
+            service = FakeLookupService(
+                provider="tmdb",
+                identifier="90011",
+            )
+            plans: list[EmbedPlan] = []
+
+            def execute(plan: EmbedPlan) -> EmbedResult:
+                plans.append(plan)
+                return embed_result(plan)
+
+            with patch(
+                "media_tool.subtitles.probe_media",
+                side_effect=self._probe,
+            ), patch(
+                "media_tool.prepare_cli.execute_embed_plan",
+                side_effect=execute,
+            ):
+                status, _, stderr = self.run_cli(
+                    root,
+                    ["--type", "movie", "--lookup"],
+                    service=service,
+                    actual_embed=True,
+                )
+
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(service.calls, ["Example Movie (2023)"])
+            self.assertFalse(subs.exists())
+            canonical = root / "Example Movie (2023) [tmdbid-90011]"
+            base = "Example Movie (2023) [tmdbid-90011] - 1080p 2.0ch"
+            self.assertEqual(len(plans), 1)
+            plan = plans[0]
+            self.assertEqual(plan.video, canonical / f"{base}.mkv")
+            expected = {
+                f"{base}.{language}.{number}.srt"
+                for language, number in numbers.values()
+            }
+            self.assertEqual(
+                {source.path.name for source in plan.sources},
+                expected,
+            )
+            parsed = {
+                source.path.name: parse_subtitle_metadata(source.path.stem)
+                for source in plan.sources
+            }
+            for language, number in numbers.values():
+                name = f"{base}.{language}.{number}.srt"
+                self.assertEqual(parsed[name].language.code, language)
+                self.assertEqual(parsed[name].flags[-1], number)
 
     def test_tvshow_generic_episode_directories_use_season_context(self) -> None:
         service = FakeLookupService(

@@ -327,6 +327,43 @@ class DiscoveryTests(unittest.TestCase):
                 ["ENG.srt", "Show.S01E01.en.srt"],
             )
 
+    def test_safe_directory_matching_keeps_numeric_discriminators(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie (2023) - 1080p 5.1ch.mkv"
+            video.write_bytes(b"")
+            subs = root / "Subs"
+            subs.mkdir()
+            names = (
+                "Movie (2023).en.2.srt",
+                "Movie (2023).en.3.srt",
+                "Movie (2023).es.10.srt",
+            )
+            for name in names:
+                (subs / name).write_bytes(b"")
+
+            candidates, warnings = discover_subtitles(
+                video,
+                default_language=resolve_language("eng"),
+            )
+
+            self.assertEqual(warnings, ())
+            self.assertEqual(
+                [
+                    (
+                        candidate.path.name,
+                        candidate.language.code,
+                        candidate.flags,
+                    )
+                    for candidate in candidates
+                ],
+                [
+                    ("Movie (2023).en.2.srt", "en", ()),
+                    ("Movie (2023).en.3.srt", "en", ()),
+                    ("Movie (2023).es.10.srt", "es", ()),
+                ],
+            )
+
     def test_skips_symlinked_subtitles_and_directories(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             parent = Path(directory)
@@ -394,7 +431,7 @@ class DiscoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "Movie.mkv").write_bytes(b"")
-            (root / "Movie.en.2.srt").write_bytes(b"")
+            (root / "Movie.2.en.srt").write_bytes(b"")
 
             candidates, _ = discover_subtitles(
                 root / "Movie.mkv",

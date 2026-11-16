@@ -157,8 +157,10 @@ def _language_only_subtitles(video: Path) -> tuple[Path, ...]:
             if not (
                 metadata.title.isdecimal()
                 and len(metadata.title) <= 3
-                and episode_number is not None
-                and int(metadata.title) == episode_number
+                and (
+                    episode_number is None
+                    or int(metadata.title) == episode_number
+                )
             ):
                 continue
         found.append(entry)
