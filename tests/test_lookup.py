@@ -34,7 +34,7 @@ from media_tool.lookup import (
     create_lookup_service,
     parse_cleaned_title,
 )
-from media_tool.lookup import Provider
+from media_tool.lookup import Provider, _safe_url
 from media_tool.naming import TitleMetadata
 
 
@@ -251,6 +251,31 @@ class TmdbTests(unittest.TestCase):
         self.assertIn("year=1999", search_url)
         self.assertIn("include_adult=false", search_url)
         self.assertNotIn("api_key=", search_url)
+
+    def test_reuses_movie_detail_response(self) -> None:
+        http = FakeHttp()
+        calls = {"movie": 0}
+
+        def handler(url, headers):
+            path = urllib.parse.urlsplit(url).path
+            if path == "/3/movie/90004":
+                calls["movie"] += 1
+                return {
+                    "title": "Example Movie",
+                    "release_date": "1999-03-31",
+                }
+            raise AssertionError(path)
+
+        http.json_handler = handler
+        provider = TmdbProvider(api_key="key", http=http)
+        match = ProviderMatch("tmdb", "90004", "Example Movie")
+        query = LookupQuery("movie", "Example Movie")
+
+        first = provider.details(match, query)
+        second = provider.details(match, query)
+
+        self.assertEqual(first, second)
+        self.assertEqual(calls["movie"], 1)
 
     def test_uses_api_key_and_tv_endpoints(self) -> None:
         http = FakeHttp()
@@ -1241,6 +1266,19 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(LookupError, "missing credentials"):
             service.resolve(LookupQuery("movie", "Movie"))
 
+    def test_caches_failed_searches(self) -> None:
+        provider = FakeProvider("tmdb", search_error=LookupError("offline"))
+        service = LookupService(
+            "movie",
+            provider=provider,
+            provider_name="tmdb",
+        )
+
+        for _ in range(2):
+            with self.assertRaisesRegex(LookupError, "offline"):
+                service.resolve(LookupQuery("movie", "Movie"))
+        self.assertEqual(len(provider.queries), 1)
+
 
 class WebFallbackTests(unittest.TestCase):
     TMDB_SEARCH = """
@@ -1473,6 +1511,60 @@ class WebFallbackTests(unittest.TestCase):
             service.resolve(LookupQuery("tv", "Example Comedy"))
         self.assertEqual(selector_calls, [])
 
+    def test_uses_slugged_tmdb_path_for_details(self) -> None:
+        http = FakeHttp()
+        http.text_handler = lambda url, headers: self.TMDB_TV
+        provider = PublicPageProvider("tmdb", "tv", http=http)
+        match = ProviderMatch(
+            "tmdb-web",
+            "90002",
+            "Show",
+            2020,
+            url_path="/tv/90002-example-show",
+        )
+
+        result = provider.details(
+            match,
+            LookupQuery("tv", "Show", season=1, episode=2),
+        )
+
+        self.assertEqual(
+            urllib.parse.urlsplit(http.get_text_calls[0][0]).path,
+            "/tv/90002-example-show",
+        )
+        self.assertEqual(result.display_title, "Show (2020) S01E02 - Pilot")
+
+    def test_tvdb_html_table_provides_episode_title(self) -> None:
+        http = FakeHttp()
+        http.text_handler = lambda url, headers: """
+        <html><body><table>
+          <tr><th>Episode</th><th>Title</th></tr>
+          <tr><td>1</td><td>Pilot</td></tr>
+          <tr><td>2</td><td>Example Episode Two</td></tr>
+        </table></body></html>
+        """
+        provider = PublicPageProvider("tvdb", "tv", http=http)
+        match = ProviderMatch(
+            "tvdb-web",
+            "example-drama",
+            "Example Drama",
+            2008,
+        )
+
+        result = provider.details(
+            match,
+            LookupQuery("tv", "Example Drama", season=1, episode=2),
+        )
+
+        self.assertEqual(
+            urllib.parse.urlsplit(http.get_text_calls[0][0]).path,
+            "/series/example-drama",
+        )
+        self.assertEqual(
+            result.display_title,
+            "Example Drama (2008) S01E02 - Example Episode Two",
+        )
+
     def test_rejects_tvdb_movies(self) -> None:
         with self.assertRaisesRegex(LookupError, "TV series only"):
             PublicPageProvider("tvdb", "movie", http=FakeHttp())
@@ -1664,6 +1756,63 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(provider.read_access_token, "direct-token")
         self.assertEqual(provider.api_key, "direct-key")
 
+    def test_tmdb_token_and_key_are_independent(self) -> None:
+        missing = "/nonexistent/media-tool/credential"
+        with self.subTest(configured="token"):
+            with patch.dict(
+                os.environ,
+                {
+                    "TMDB_READ_ACCESS_TOKEN": "direct-token",
+                    "TMDB_API_KEY": "",
+                    "TMDB_API_KEY_FILE": missing,
+                    "XDG_CONFIG_HOME": "/nonexistent/media-tool-config",
+                },
+                clear=True,
+            ):
+                service = create_lookup_service("movie", "tmdb")
+
+            provider = service.provider
+            assert isinstance(provider, TmdbProvider)
+            self.assertEqual(provider.read_access_token, "direct-token")
+            self.assertIsNone(provider.api_key)
+
+        with self.subTest(configured="key"):
+            with patch.dict(
+                os.environ,
+                {
+                    "TMDB_READ_ACCESS_TOKEN": "",
+                    "TMDB_READ_ACCESS_TOKEN_FILE": missing,
+                    "TMDB_API_KEY": "direct-key",
+                    "XDG_CONFIG_HOME": "/nonexistent/media-tool-config",
+                },
+                clear=True,
+            ):
+                service = create_lookup_service("movie", "tmdb")
+
+            provider = service.provider
+            assert isinstance(provider, TmdbProvider)
+            self.assertIsNone(provider.read_access_token)
+            self.assertEqual(provider.api_key, "direct-key")
+
+    def test_tvdb_pin_is_optional(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config_directory = Path(directory, "media-tool")
+            config_directory.mkdir()
+            (config_directory / "tvdb-api-key").write_text(
+                "tvdb-key\n", encoding="utf-8"
+            )
+            with patch.dict(
+                os.environ,
+                {"XDG_CONFIG_HOME": directory},
+                clear=True,
+            ):
+                service = create_lookup_service("tv", "tvdb")
+
+        provider = service.provider
+        assert isinstance(provider, TvdbProvider)
+        self.assertEqual(provider.api_key, "tvdb-key")
+        self.assertIsNone(provider.pin)
+
     def test_reports_unreadable_credential_file(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory, "not-a-file")
@@ -1741,6 +1890,15 @@ class HttpClientTests(unittest.TestCase):
 
         def __exit__(self, *args):
             self.close()
+
+    def test_safe_url_hides_secrets_and_brackets_ipv6(self) -> None:
+        self.assertEqual(
+            _safe_url(
+                "https://user:secret@[2001:db8::1]:8443/path?"
+                "token=secret#fragment"
+            ),
+            "https://[2001:db8::1]:8443/path",
+        )
 
     def test_reads_get_and_post_json(self) -> None:
         responses = [

@@ -14,7 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Literal
@@ -32,6 +32,7 @@ _USER_AGENT = "media-tool/0.1 (+https://github.com/sudorook/media-tool)"
 _HTTP_TIMEOUT_SECONDS = 15
 _MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 _TVDB_NON_CONTENT_SLUGS = frozenset({"create"})
+_TVDB_MAX_PAGES = 100
 _EPISODE_RE = re.compile(
     r"(?P<title>.+?)(?: \((?P<year>\d{4})\))? "
     r"(?P<code>S(?P<season>\d{2,})E(?P<episode>\d{2,}))"
@@ -114,6 +115,7 @@ class ProviderMatch:
     year: int | None = None
     release_date: str | None = None
     overview: str | None = None
+    url_path: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -165,8 +167,16 @@ class Provider:
 
 def _safe_url(url: str) -> str:
     parts = urllib.parse.urlsplit(url)
+    host = parts.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    netloc = f"{host}:{port}" if port is not None else host
     return urllib.parse.urlunsplit(
-        (parts.scheme, parts.netloc, parts.path, "", "")
+        (parts.scheme, netloc, parts.path, "", "")
     )
 
 
@@ -331,6 +341,35 @@ def _normalized_title(value: str) -> str:
     return " ".join(value.casefold().split())
 
 
+def _validate_query(
+    query: LookupQuery,
+    *,
+    require_episode: bool = True,
+) -> None:
+    if query.media_type not in {"movie", "tv"}:
+        raise LookupError(f"unsupported media type {query.media_type!r}")
+    if not query.title.strip():
+        raise LookupError("lookup title is empty")
+    if query.year is not None and not 1000 <= query.year <= 9999:
+        raise LookupError("lookup year is out of range")
+    if query.media_type == "movie":
+        if query.season is not None or query.episode is not None:
+            raise LookupError(
+                "movie lookup cannot include a season or episode"
+            )
+        return
+    if query.season is not None and query.season < 0:
+        raise LookupError("TV season must be non-negative")
+    if query.episode is not None and query.episode < 0:
+        raise LookupError("TV episode must be non-negative")
+    if require_episode and (
+        query.season is None or query.episode is None
+    ):
+        raise LookupError("TV lookup requires a season and episode")
+    if query.episode_title is not None and "\x00" in query.episode_title:
+        raise LookupError("episode title contains NUL")
+
+
 def parse_cleaned_title(title: str, media_type: MediaType) -> LookupQuery:
     """Parse the offline-cleaned title into a provider query."""
 
@@ -375,6 +414,27 @@ def parse_cleaned_title(title: str, media_type: MediaType) -> LookupQuery:
     )
 
 
+def _numeric_identifier(value: str, context: str) -> str:
+    identifier = value.strip()
+    if not identifier.isdecimal() or int(identifier) <= 0:
+        raise ProviderRequestError(f"{context} is invalid")
+    return str(int(identifier))
+
+
+def _tmdb_web_path(
+    match: ProviderMatch,
+    media_type: str,
+) -> str:
+    if match.url_path is not None:
+        pattern = re.compile(
+            rf"/{media_type}/\d+(?:-[^/?#]+)?"
+        )
+        if pattern.fullmatch(match.url_path) is not None:
+            return match.url_path
+    identifier = _numeric_identifier(match.identifier, "TMDB identifier")
+    return f"/{media_type}/{identifier}"
+
+
 class TmdbProvider(Provider):
     """TMDB v3 API adapter for movies and TV series."""
 
@@ -390,6 +450,12 @@ class TmdbProvider(Provider):
         self.read_access_token = read_access_token
         self.api_key = api_key
         self.http = http or HttpClient()
+        self._movie_details: dict[str, Mapping[str, Any]] = {}
+        self._series_details: dict[str, Mapping[str, Any]] = {}
+        self._season_episodes: dict[
+            tuple[str, int],
+            tuple[Mapping[str, Any], ...],
+        ] = {}
 
     @property
     def configured(self) -> bool:
@@ -413,6 +479,7 @@ class TmdbProvider(Provider):
         return self.http.get_json(url, headers=headers)
 
     def search(self, query: LookupQuery) -> tuple[ProviderMatch, ...]:
+        _validate_query(query, require_episode=False)
         if query.media_type == "movie":
             path = "/3/search/movie"
             parameters: dict[str, object] = {
@@ -480,37 +547,52 @@ class TmdbProvider(Provider):
         match: ProviderMatch,
         query: LookupQuery,
     ) -> LookupResult:
+        _validate_query(query)
+        identifier = _numeric_identifier(
+            match.identifier,
+            "TMDB identifier",
+        )
         if query.media_type == "movie":
-            payload = _require_object(
-                self._json(f"/3/movie/{match.identifier}"),
-                "TMDB movie response",
-            )
+            payload = self._movie_details.get(identifier)
+            if payload is None:
+                payload = _require_object(
+                    self._json(f"/3/movie/{identifier}"),
+                    "TMDB movie response",
+                )
+                self._movie_details[identifier] = payload
             return LookupResult(
                 provider=self.name,
-                identifier=match.identifier,
+                identifier=identifier,
                 media_type="movie",
                 title=_provider_title(payload.get("title"), "TMDB title"),
                 year=_year(payload.get("release_date"), "TMDB year"),
             )
 
-        if query.season is None or query.episode is None:
-            raise LookupError("TV lookup requires a season and episode")
-        series = _require_object(
-            self._json(f"/3/tv/{match.identifier}"),
-            "TMDB series response",
-        )
-        season = _require_object(
-            self._json(
-                f"/3/tv/{match.identifier}/season/{query.season}"
-            ),
-            "TMDB season response",
-        )
-        episodes = _require_list(
-            season.get("episodes"),
-            "TMDB season episodes",
-        )
-        for raw in episodes:
-            episode = _require_object(raw, "TMDB episode")
+        series = self._series_details.get(identifier)
+        if series is None:
+            series = _require_object(
+                self._json(f"/3/tv/{identifier}"),
+                "TMDB series response",
+            )
+            self._series_details[identifier] = series
+        season_key = (identifier, query.season or 0)
+        episodes = self._season_episodes.get(season_key)
+        if episodes is None:
+            season = _require_object(
+                self._json(
+                    f"/3/tv/{identifier}/season/{query.season}"
+                ),
+                "TMDB season response",
+            )
+            episodes = tuple(
+                _require_object(raw, "TMDB episode")
+                for raw in _require_list(
+                    season.get("episodes"),
+                    "TMDB season episodes",
+                )
+            )
+            self._season_episodes[season_key] = episodes
+        for episode in episodes:
             number = _optional_int(
                 episode.get("episode_number"),
                 "TMDB episode number",
@@ -519,7 +601,7 @@ class TmdbProvider(Provider):
                 continue
             return LookupResult(
                 provider=self.name,
-                identifier=match.identifier,
+                identifier=identifier,
                 media_type="tv",
                 title=_provider_title(series.get("name"), "TMDB series title"),
                 year=_year(
@@ -607,6 +689,7 @@ class TvdbProvider(Provider):
         return self.http.get_json(url, headers=headers)
 
     def search(self, query: LookupQuery) -> tuple[ProviderMatch, ...]:
+        _validate_query(query, require_episode=False)
         if query.media_type != "tv":
             raise LookupError("TVDB lookup supports TV series only")
         parameters: dict[str, object] = {
@@ -648,15 +731,18 @@ class TvdbProvider(Provider):
         match: ProviderMatch,
         query: LookupQuery,
     ) -> LookupResult:
+        _validate_query(query)
         if query.media_type != "tv":
             raise LookupError("TVDB lookup supports TV series only")
-        if query.season is None or query.episode is None:
-            raise LookupError("TV lookup requires a season and episode")
-        series_data = self._series_details.get(match.identifier)
+        identifier = _numeric_identifier(
+            match.identifier,
+            "TVDB identifier",
+        )
+        series_data = self._series_details.get(identifier)
         if series_data is None:
             series = _require_object(
                 self._json(
-                    f"/series/{match.identifier}/extended",
+                    f"/series/{identifier}/extended",
                     {"short": "true"},
                 ),
                 "TVDB series response",
@@ -665,18 +751,27 @@ class TvdbProvider(Provider):
                 series.get("data"),
                 "TVDB series data",
             )
-            self._series_details[match.identifier] = series_data
+            self._series_details[identifier] = series_data
 
-        season_key = (match.identifier, query.season)
+        assert query.season is not None
+        season_key = (identifier, query.season)
+        expected_page_path = (
+            f"/series/{identifier}/episodes/default"
+        )
+        expected_page_url_path = f"/v4{expected_page_path}"
         episodes = self._season_episodes.get(season_key)
         if episodes is None:
             collected: list[Mapping[str, Any]] = []
             next_url: str | None = None
             followed: set[str] = set()
             while True:
+                if len(followed) >= _TVDB_MAX_PAGES:
+                    raise ProviderRequestError(
+                        "TVDB episode pagination has too many pages"
+                    )
                 if next_url is None:
                     payload = self._json(
-                        f"/series/{match.identifier}/episodes/default",
+                        expected_page_path,
                         {"page": 0, "season": query.season},
                     )
                 else:
@@ -708,7 +803,10 @@ class TvdbProvider(Provider):
                     links_value,
                     "TVDB episode links",
                 )
-                next_url = _tvdb_next_page(links.get("next"))
+                next_url = _tvdb_next_page(
+                    links.get("next"),
+                    expected_path=expected_page_url_path,
+                )
                 if next_url is None:
                     break
             episodes = tuple(collected)
@@ -748,7 +846,11 @@ class TvdbProvider(Provider):
         )
 
 
-def _tvdb_next_page(value: object) -> str | None:
+def _tvdb_next_page(
+    value: object,
+    *,
+    expected_path: str | None = None,
+) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str) or not value.strip():
@@ -759,6 +861,13 @@ def _tvdb_next_page(value: object) -> str | None:
     if target.scheme != base.scheme or target.netloc != base.netloc:
         raise ProviderRequestError(
             "TVDB next page link has an unexpected origin"
+        )
+    if target.fragment or (
+        expected_path is not None
+        and target.path.rstrip("/") != expected_path.rstrip("/")
+    ):
+        raise ProviderRequestError(
+            "TVDB next page link has an unexpected path"
         )
     return link
 
@@ -783,6 +892,7 @@ class _PageParser(HTMLParser):
         self.links: list[tuple[str, str]] = []
         self.link_years: dict[int, int] = {}
         self.json_scripts: list[str] = []
+        self.table_rows: list[list[str]] = []
         self._href: str | None = None
         self._text: list[str] = []
         self._last_link_index: int | None = None
@@ -790,6 +900,8 @@ class _PageParser(HTMLParser):
         self._script: list[str] = []
         self._release_date_tag: str | None = None
         self._release_date_text: list[str] = []
+        self._row: list[str] | None = None
+        self._cell: list[str] | None = None
 
     def handle_starttag(
         self,
@@ -797,16 +909,21 @@ class _PageParser(HTMLParser):
         attrs: list[tuple[str, str | None]],
     ) -> None:
         attributes = dict(attrs)
-        if tag.casefold() == "a":
+        lowered = tag.casefold()
+        if lowered == "a":
             self._href = attributes.get("href")
             self._text = []
-        elif tag.casefold() == "script":
+        elif lowered == "script":
             script_type = (attributes.get("type") or "").casefold()
             if "ld+json" in script_type:
                 self._script_type = script_type
                 self._script = []
+        elif lowered == "tr":
+            self._row = []
+        elif lowered in {"td", "th"} and self._row is not None:
+            self._cell = []
         if "release_date" in (attributes.get("class") or "").split():
-            self._release_date_tag = tag.casefold()
+            self._release_date_tag = lowered
             self._release_date_text = []
 
     def handle_data(self, data: str) -> None:
@@ -816,22 +933,35 @@ class _PageParser(HTMLParser):
             self._script.append(data)
         if self._release_date_tag is not None:
             self._release_date_text.append(data)
+        if self._cell is not None:
+            self._cell.append(data)
 
     def handle_endtag(self, tag: str) -> None:
-        if tag.casefold() == "a" and self._href is not None:
+        lowered = tag.casefold()
+        if lowered == "a" and self._href is not None:
             text = " ".join("".join(self._text).split())
             if text:
                 self.links.append((self._href, text))
                 self._last_link_index = len(self.links) - 1
             self._href = None
             self._text = []
-        elif tag.casefold() == "script" and self._script_type is not None:
+        elif lowered == "script" and self._script_type is not None:
             self.json_scripts.append("".join(self._script))
             self._script_type = None
             self._script = []
+        elif lowered in {"td", "th"} and self._cell is not None:
+            if self._row is not None:
+                self._row.append(
+                    " ".join("".join(self._cell).split())
+                )
+            self._cell = None
+        elif lowered == "tr" and self._row is not None:
+            if any(cell for cell in self._row):
+                self.table_rows.append(self._row)
+            self._row = None
         if (
             self._release_date_tag is not None
-            and tag.casefold() == self._release_date_tag
+            and lowered == self._release_date_tag
         ):
             text = " ".join("".join(self._release_date_text).split())
             match = re.search(r"\b(?:19|20)\d{2}\b", text)
@@ -864,7 +994,15 @@ def _strip_json_ld_wrapper(value: str) -> str:
     return text
 
 
-def _page_parts(url: str, html: str) -> tuple[list[tuple[str, str]], list[Any]]:
+def _page_data(
+    url: str,
+    html: str,
+) -> tuple[
+    list[tuple[str, str]],
+    list[Any],
+    list[list[str]],
+    dict[int, int],
+]:
     parser = _parse_page(url, html)
     objects: list[Any] = []
     for script in parser.json_scripts:
@@ -873,7 +1011,17 @@ def _page_parts(url: str, html: str) -> tuple[list[tuple[str, str]], list[Any]]:
         except json.JSONDecodeError:
             continue
         _collect_json_objects(payload, objects)
-    return parser.links, objects
+    return (
+        parser.links,
+        objects,
+        parser.table_rows,
+        parser.link_years,
+    )
+
+
+def _page_parts(url: str, html: str) -> tuple[list[tuple[str, str]], list[Any]]:
+    links, objects, _, _ = _page_data(url, html)
+    return links, objects
 
 
 def _collect_json_objects(value: object, objects: list[Any]) -> None:
@@ -930,6 +1078,65 @@ def _movie_release_year(movie: Mapping[str, Any]) -> int | None:
     return None
 
 
+_TABLE_EPISODE_CODE_RE = re.compile(
+    r"\bS(?P<season>\d{1,4})\s*E(?P<episode>\d{1,4})\b",
+    re.IGNORECASE,
+)
+_TABLE_EPISODE_NUMBER_RE = re.compile(
+    r"^(?:E(?:pisode)?\s*)?(?P<episode>\d{1,4})$",
+    re.IGNORECASE,
+)
+
+
+def _episode_from_table_rows(
+    rows: Sequence[Sequence[str]],
+    query: LookupQuery,
+) -> Mapping[str, Any] | None:
+    for row in rows:
+        cells = [cell.strip() for cell in row if cell.strip()]
+        if not cells:
+            continue
+        season: int | None = None
+        number: int | None = None
+        title_index: int | None = None
+        for index, cell in enumerate(cells[:4]):
+            code = _TABLE_EPISODE_CODE_RE.search(cell)
+            if code is not None:
+                season = int(code.group("season"))
+                number = int(code.group("episode"))
+                title_index = index + 1
+                break
+        if number is None:
+            numeric = [
+                (index, int(match.group("episode")))
+                for index, cell in enumerate(cells[:3])
+                if (match := _TABLE_EPISODE_NUMBER_RE.fullmatch(cell))
+                is not None
+            ]
+            if len(numeric) >= 2:
+                for index, value in numeric[:2]:
+                    if value == query.season:
+                        season = value
+                    elif value == query.episode:
+                        number = value
+                title_index = numeric[1][0] + 1
+            elif numeric:
+                season = query.season
+                number = numeric[0][1]
+                title_index = numeric[0][0] + 1
+        if number != query.episode:
+            continue
+        if season is not None and season != query.season:
+            continue
+        title = (
+            cells[title_index]
+            if title_index is not None and title_index < len(cells)
+            else None
+        )
+        return {"name": title}
+    return None
+
+
 class PublicPageProvider(Provider):
     """Best-effort static HTML/JSON-LD fallback for public provider pages."""
 
@@ -946,8 +1153,33 @@ class PublicPageProvider(Provider):
         self.media_type = media_type
         self.name = f"{provider}-web"
         self.http = http or HttpClient()
+        self._pages: dict[
+            str,
+            tuple[
+                list[tuple[str, str]],
+                list[Any],
+                list[list[str]],
+                dict[int, int],
+            ],
+        ] = {}
+
+    def _page(
+        self,
+        url: str,
+    ) -> tuple[
+        list[tuple[str, str]],
+        list[Any],
+        list[list[str]],
+        dict[int, int],
+    ]:
+        cached = self._pages.get(url)
+        if cached is None:
+            cached = _page_data(url, self.http.get_text(url))
+            self._pages[url] = cached
+        return cached
 
     def search(self, query: LookupQuery) -> tuple[ProviderMatch, ...]:
+        _validate_query(query, require_episode=False)
         if query.media_type != self.media_type:
             raise LookupError("web fallback media type does not match query")
         if self.provider == "tmdb":
@@ -955,10 +1187,8 @@ class PublicPageProvider(Provider):
                 f"{_TMDB_WEB}/search?"
                 f"{urllib.parse.urlencode({'query': query.title})}"
             )
-            pattern = (
-                re.compile(r"/movie/(\d+)")
-                if self.media_type == "movie"
-                else re.compile(r"/tv/(\d+)")
+            pattern = re.compile(
+                rf"/{self.media_type}/\d+(?:-[^/?#]+)?"
             )
         else:
             url = (
@@ -967,8 +1197,7 @@ class PublicPageProvider(Provider):
             )
             pattern = re.compile(r"/series/([^/?#]+)")
 
-        parser = _parse_page(url, self.http.get_text(url))
-        links = parser.links
+        links, _, _, link_years = self._page(url)
         matches: list[ProviderMatch] = []
         seen: set[str] = set()
         for index, (href, text) in enumerate(links):
@@ -976,7 +1205,11 @@ class PublicPageProvider(Provider):
             match = pattern.fullmatch(path)
             if match is None:
                 continue
-            identifier = match.group(1)
+            identifier = (
+                path.rsplit("/", 1)[-1].split("-", 1)[0]
+                if self.provider == "tmdb"
+                else match.group(1)
+            )
             if (
                 self.provider == "tvdb"
                 and identifier.casefold() in _TVDB_NON_CONTENT_SLUGS
@@ -988,7 +1221,7 @@ class PublicPageProvider(Provider):
             title_match = _TRAILING_YEAR_RE.fullmatch(text)
             if title_match is None:
                 continue
-            year = parser.link_years.get(index)
+            year = link_years.get(index)
             if year is None and title_match.group("year"):
                 year = int(title_match.group("year"))
             matches.append(
@@ -997,6 +1230,7 @@ class PublicPageProvider(Provider):
                     identifier=identifier,
                     title=title_match.group("title").strip(),
                     year=year,
+                    url_path=path,
                 )
             )
             if len(matches) >= 20:
@@ -1008,13 +1242,28 @@ class PublicPageProvider(Provider):
         match: ProviderMatch,
         query: LookupQuery,
     ) -> LookupResult:
+        _validate_query(query)
+        if query.media_type != self.media_type:
+            raise LookupError("web fallback media type does not match query")
         if self.provider == "tmdb":
-            base = (
-                f"{_TMDB_WEB}/{self.media_type}/{match.identifier}"
+            path = _tmdb_web_path(match, self.media_type)
+            base = f"{_TMDB_WEB}{path}"
+            identifier = _numeric_identifier(
+                match.identifier,
+                "TMDB web identifier",
             )
         else:
-            base = f"{_TVDB_WEB}/series/{match.identifier}"
-        _, objects = _page_parts(base, self.http.get_text(base))
+            slug = match.identifier.strip()
+            if (
+                re.fullmatch(r"[A-Za-z0-9._~-]+", slug) is None
+                or slug in {".", ".."}
+            ):
+                raise ProviderRequestError(
+                    "TVDB web identifier is invalid"
+                )
+            base = f"{_TVDB_WEB}/series/{slug}"
+            identifier = slug
+        _, objects, rows, _ = self._page(base)
 
         if query.media_type == "movie":
             movie = _find_json_object(
@@ -1027,7 +1276,7 @@ class PublicPageProvider(Provider):
                 )
             return LookupResult(
                 provider=self.name,
-                identifier=match.identifier,
+                identifier=identifier,
                 media_type="movie",
                 title=_provider_title(movie.get("name"), "web movie title"),
                 year=_movie_release_year(movie),
@@ -1051,29 +1300,29 @@ class PublicPageProvider(Provider):
             else match.year
         )
         episode = self._find_episode(objects, query)
+        if episode is None:
+            episode = _episode_from_table_rows(rows, query)
         if episode is None and self.provider == "tmdb":
             season_url = f"{base}/season/{query.season}"
-            _, season_objects = _page_parts(
-                season_url,
-                self.http.get_text(season_url),
-            )
+            _, season_objects, season_rows, _ = self._page(season_url)
             episode = self._find_episode(season_objects, query)
+            if episode is None:
+                episode = _episode_from_table_rows(season_rows, query)
         elif episode is None:
             season_url = (
                 f"{base}/seasons/official/{query.season}"
             )
-            _, season_objects = _page_parts(
-                season_url,
-                self.http.get_text(season_url),
-            )
+            _, season_objects, season_rows, _ = self._page(season_url)
             episode = self._find_episode(season_objects, query)
+            if episode is None:
+                episode = _episode_from_table_rows(season_rows, query)
         if episode is None:
             raise LookupError(
                 "public page has no parseable episode metadata"
             )
         return LookupResult(
             provider=self.name,
-            identifier=match.identifier,
+            identifier=identifier,
             media_type="tv",
             title=title,
             year=year,
@@ -1192,6 +1441,7 @@ class LookupService:
         self.configuration_error = configuration_error
         self._resolved: dict[str, LookupResult] = {}
         self._matches: dict[str, tuple[ProviderMatch, ...]] = {}
+        self._search_errors: dict[str, LookupError] = {}
         self._selections: dict[str, ProviderMatch] = {}
 
     def resolve_title(self, cleaned_title: str) -> str:
@@ -1207,6 +1457,7 @@ class LookupService:
         )
 
     def resolve(self, query: LookupQuery) -> LookupResult:
+        _validate_query(query, require_episode=False)
         if query.media_type != self.media_type:
             raise LookupError("lookup media type does not match service")
         key = query.cache_key(self.provider_name)
@@ -1228,11 +1479,16 @@ class LookupService:
 
         for provider in attempts:
             search_key = _search_key(provider.name, query)
+            search_error = self._search_errors.get(search_key)
+            if search_error is not None:
+                errors.append(str(search_error))
+                continue
             matches = self._matches.get(search_key)
             if matches is None:
                 try:
                     matches = provider.search(query)
                 except LookupError as error:
+                    self._search_errors[search_key] = error
                     errors.append(str(error))
                     continue
                 self._matches[search_key] = matches
@@ -1306,12 +1562,38 @@ def _credential_from_environment(name: str) -> str | None:
     return value
 
 
+def _optional_credential_from_environment(name: str) -> str | None:
+    value = os.environ.get(name, "").strip()
+    if value:
+        return value
+    file_name = f"{name}_FILE"
+    file_path = os.environ.get(file_name, "").strip()
+    if file_path:
+        return _credential_from_environment(name)
+    path = _default_credential_path(name)
+    try:
+        value = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return value or None
+
+
 def _tmdb_from_environment(
     http: HttpClient | None,
 ) -> TmdbProvider | None:
-    token = _credential_from_environment("TMDB_READ_ACCESS_TOKEN")
-    key = _credential_from_environment("TMDB_API_KEY")
+    errors: list[str] = []
+    token = key = None
+    try:
+        token = _credential_from_environment("TMDB_READ_ACCESS_TOKEN")
+    except LookupError as error:
+        errors.append(str(error))
+    try:
+        key = _credential_from_environment("TMDB_API_KEY")
+    except LookupError as error:
+        errors.append(str(error))
     if not token and not key:
+        if errors:
+            raise LookupError("; ".join(errors))
         return None
     return TmdbProvider(
         read_access_token=token or None,
@@ -1326,7 +1608,7 @@ def _tvdb_from_environment(
     key = _credential_from_environment("TVDB_API_KEY")
     if not key:
         return None
-    pin = _credential_from_environment("TVDB_PIN")
+    pin = _optional_credential_from_environment("TVDB_PIN")
     return TvdbProvider(api_key=key, pin=pin, http=http)
 
 
@@ -1354,7 +1636,8 @@ def create_lookup_service(
         provider = _tvdb_from_environment(http)
         hint = (
             "set TVDB_API_KEY or TVDB_API_KEY_FILE, or create "
-            "tvdb-api-key under $XDG_CONFIG_HOME/media-tool"
+            "tvdb-api-key under $XDG_CONFIG_HOME/media-tool; "
+            "TVDB_PIN/TVDB_PIN_FILE is optional"
         )
     else:
         raise LookupError(f"unsupported provider {provider_name!r}")
