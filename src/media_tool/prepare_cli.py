@@ -23,6 +23,7 @@ from .metadata import (
     MetadataError,
     MetadataExecutionError,
     StripOptions,
+    StripResult,
     build_strip_plan,
     execute_strip_plan,
 )
@@ -127,7 +128,7 @@ def _parser(prog: str = "prepare") -> argparse.ArgumentParser:
     return parser
 
 
-def _strip(video: Path, keep: bool) -> bool:
+def _strip(video: Path, keep: bool) -> bool | StripResult:
     debugging.LOGGER.debug("prepare: stripping metadata from %s", video)
     try:
         plan = build_strip_plan(video, StripOptions(keep=keep))
@@ -150,12 +151,14 @@ def _strip(video: Path, keep: bool) -> bool:
     if result.backup_path is not None:
         print(f"Backup: {result.backup_path.name}")
     debugging.LOGGER.debug("prepare: stripped metadata for %s", video)
-    return True
+    return result
 
 
 def _embed_subtitles(
     video: Path,
     options: EmbedOptions,
+    *,
+    protected_paths: frozenset[Path] | None = None,
 ) -> bool | EmbedResult:
     """Embed subtitles and return the generated result on installation."""
     debugging.LOGGER.debug("prepare: embedding subtitles into %s", video)
@@ -171,6 +174,24 @@ def _embed_subtitles(
         for error in plan.errors:
             print(f"error: {error}", file=sys.stderr)
         return False
+
+    if protected_paths is not None:
+        required: set[Path] = set()
+        for source in plan.sources:
+            required.add(source.path.resolve())
+            if source.index_path is not None:
+                required.add(source.index_path.resolve())
+        unprotected = sorted(
+            path for path in required if path not in protected_paths
+        )
+        if unprotected:
+            names = ", ".join(repr(path.name) for path in unprotected)
+            print(
+                "error: refusing to embed files not included in the "
+                f"prepare backup: {names}",
+                file=sys.stderr,
+            )
+            return False
 
     if not plan.sources and not plan.options.force:
         print("No external subtitles found; nothing to do.")
@@ -188,7 +209,13 @@ def _embed_subtitles(
         print("Subtitles: none external; stripping existing tracks.")
 
     try:
-        result = execute_embed_plan(plan)
+        result = execute_embed_plan(
+            plan,
+            warning_reporter=lambda message: print(
+                f"warning: {message}",
+                file=sys.stderr,
+            ),
+        )
     except (SubtitleError, SubtitleExecutionError) as error:
         if isinstance(error, SubtitleExecutionError):
             for original in error.completed:
@@ -233,6 +260,14 @@ def _prepare(
     parser: argparse.ArgumentParser,
     arguments: argparse.Namespace,
 ) -> int:
+    discovery_language = resolve_language(arguments.language)
+    if discovery_language is None:
+        print(
+            f"error: unknown default language: {arguments.language!r}",
+            file=sys.stderr,
+        )
+        return 1
+
     provider_name = validate_lookup_arguments(parser, arguments)
 
     try:
@@ -352,12 +387,14 @@ def _prepare(
 
     def rollback(message: str) -> int:
         debugging.LOGGER.error("prepare: rolling back: %s", message)
-        content_errors = transaction.rollback()
+        content_errors = transaction.rollback(discard=False)
         rename_errors = rollback_renames(
             completed_renames,
             completed_directories,
             created_directories,
         )
+        if not content_errors and not rename_errors:
+            transaction.discard()
         for content_error in content_errors:
             print(
                 f"error: rollback failed: {content_error}",
@@ -384,18 +421,18 @@ def _prepare(
         transaction.backup(
             (source, final_path(source)) for source in target.sources
         )
+    except KeyboardInterrupt:
+        rollback("prepare interrupted while backing up sources")
+        raise
     except (OSError, ValueError) as error:
         rollback(f"cannot back up prepare sources: {error}")
         print(f"error: cannot back up prepare sources: {error}", file=sys.stderr)
         return 1
 
-    discovery_language = resolve_language(arguments.language)
-    if discovery_language is not None:
-        protected = {
-            current.resolve() for _, current in transaction.records
-        }
-        unprotected: list[Path] = []
-        seen: set[Path] = set()
+    protected = transaction.protected_paths()
+    unprotected: list[Path] = []
+    seen: set[Path] = set()
+    try:
         for video in videos:
             try:
                 candidates, _ = discover_subtitles(
@@ -420,25 +457,44 @@ def _prepare(
                 if resolved not in protected and resolved not in seen:
                     unprotected.append(path)
                     seen.add(resolved)
-        if unprotected:
-            names = ", ".join(repr(path.name) for path in unprotected)
-            print(
-                "error: refusing to process files not included in the "
-                f"prepare backup: {names}",
-                file=sys.stderr,
-            )
-            return rollback("unprotected subtitle inputs discovered")
+    except KeyboardInterrupt:
+        rollback("prepare interrupted during subtitle preflight")
+        raise
+    if unprotected:
+        names = ", ".join(repr(path.name) for path in unprotected)
+        print(
+            "error: refusing to process files not included in the "
+            f"prepare backup: {names}",
+            file=sys.stderr,
+        )
+        return rollback("unprotected subtitle inputs discovered")
 
     for video in videos:
         debugging.LOGGER.debug("prepare: processing video %s", video)
         try:
-            if not _strip(video, False):
+            stripped = _strip(video, False)
+            if not stripped:
                 return rollback(f"metadata stage failed for {video}")
-            outcome = _embed_subtitles(video, subtitle_options)
+            if (
+                isinstance(stripped, StripResult)
+                and stripped.backup_path is not None
+            ):
+                transaction.record_generated(
+                    video,
+                    stripped.backup_path,
+                )
+            outcome = _embed_subtitles(
+                video,
+                subtitle_options,
+                protected_paths=protected,
+            )
             if not outcome:
                 return rollback(f"subtitle stage failed for {video}")
             if isinstance(outcome, EmbedResult):
                 transaction.record_generated(video, outcome.output)
+        except KeyboardInterrupt:
+            rollback(f"prepare interrupted while processing {video}")
+            raise
         except Exception as error:
             print(
                 f"error: prepare stage failed for {video}: {error}",

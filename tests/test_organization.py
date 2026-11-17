@@ -9,9 +9,11 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from media_tool.naming import (
     InvalidFilenameError,
+    RenameExecutionError,
     RenameOperation,
     RenamePlan,
     TitleMetadata,
@@ -202,6 +204,44 @@ class SeasonDirectoryTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertFalse(is_season_directory(name))
                 self.assertIsNone(season_directory_number(name))
+
+
+class ExecutionSafetyTests(unittest.TestCase):
+    def test_rejects_plan_with_validation_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            organizer = FolderOrganizer(Path(directory))
+            plan = RenamePlan(
+                operations=(),
+                errors=("invalid plan",),
+            )
+
+            with self.assertRaisesRegex(ValueError, "validation errors"):
+                organizer.execute(plan)
+
+    def test_interrupted_directory_rename_is_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Show"
+            destination = root / "Show (2020)"
+            source.mkdir()
+            organizer = FolderOrganizer(source)
+            plan = RenamePlan(
+                operations=(),
+                errors=(),
+                directory_operations=(
+                    RenameOperation(source=source, destination=destination),
+                ),
+            )
+
+            with patch.object(
+                Path,
+                "rename",
+                side_effect=KeyboardInterrupt,
+            ):
+                with self.assertRaises(RenameExecutionError) as context:
+                    organizer.execute(plan)
+
+            self.assertIn("interrupted", str(context.exception))
 
 
 class FinalPathTests(unittest.TestCase):

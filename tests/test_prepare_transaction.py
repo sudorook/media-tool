@@ -93,6 +93,81 @@ class PrepareTransactionTests(unittest.TestCase):
             self.assertFalse(generated.exists())
             self.assertIsNone(transaction.directory)
 
+    def test_backup_deduplicates_resolved_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Movie.mkv"
+            alias = root / "Movie alias.mkv"
+            source.write_bytes(b"original")
+            alias.symlink_to(source)
+            transaction = PrepareTransaction(root, retain=False)
+
+            transaction.backup(((source, source), (source, alias)))
+
+            self.assertEqual(len(transaction.records), 1)
+            self.assertEqual(
+                transaction.protected_paths(),
+                frozenset({source.resolve()}),
+            )
+
+    def test_generated_outputs_use_resolved_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Movie.mkv"
+            source.write_bytes(b"original")
+            transaction = PrepareTransaction(root, retain=False)
+            transaction.backup(((source, source),))
+
+            transaction.record_generated(
+                source,
+                root / "Subs" / ".." / source.name,
+            )
+            transaction.record_generated(source, source)
+
+            self.assertEqual(transaction.generated, [])
+
+    def test_rollback_skips_untouched_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Movie.mkv"
+            source.write_bytes(b"original")
+            transaction = PrepareTransaction(root, retain=False)
+            transaction.backup(((source, source),))
+
+            with patch(
+                "media_tool.prepare_transaction.os.replace",
+            ) as replace:
+                errors = transaction.rollback()
+
+            self.assertEqual(errors, [])
+            replace.assert_not_called()
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertIsNone(transaction.directory)
+
+    def test_retaining_rollback_keeps_backup_until_discarded(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Movie.mkv"
+            source.write_bytes(b"original")
+            transaction = PrepareTransaction(root, retain=False)
+            transaction.backup(((source, source),))
+            backup_directory = transaction.directory
+            assert backup_directory is not None
+            backup = backup_directory / source.name
+            source.write_bytes(b"modified")
+
+            errors = transaction.rollback(discard=False)
+
+            self.assertEqual(errors, [])
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertEqual(backup.read_bytes(), b"original")
+            self.assertEqual(transaction.directory, backup_directory)
+
+            transaction.discard()
+
+            self.assertIsNone(transaction.directory)
+            self.assertFalse(backup_directory.exists())
+
     def test_commit_retains_or_removes_snapshot(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

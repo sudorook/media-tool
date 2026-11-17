@@ -23,6 +23,7 @@ from media_tool.metadata import (
     MetadataExecutionError,
     StripOptions,
     StripPlan,
+    StripResult,
 )
 from media_tool.naming import (
     RenameOperation,
@@ -73,7 +74,7 @@ class PrepareHarness(unittest.TestCase):
         service: FakeLookupService | None = None,
         create_error: Exception | None = None,
         answers: list[str] | None = None,
-        strip: Callable[[Path, bool], bool] | None = None,
+        strip: Callable[[Path, bool], bool | StripResult] | None = None,
         embed: Callable[[Path, object], bool | EmbedResult] | None = None,
         actual_embed: bool = False,
         labeler: Callable[[Path], str] | None = None,
@@ -89,11 +90,17 @@ class PrepareHarness(unittest.TestCase):
                 if actual_embed:
                     self.embed = None
                 else:
+                    embed_callable = embed or (
+                        lambda video, options: True
+                    )
                     self.embed = stack.enter_context(
                         patch(
                             "media_tool.prepare_cli._embed_subtitles",
-                            side_effect=embed
-                            or (lambda video, options: True),
+                            side_effect=(
+                                lambda video, options, **kwargs: (
+                                    embed_callable(video, options)
+                                )
+                            ),
                         )
                     )
                 self.labeler = stack.enter_context(
@@ -485,7 +492,10 @@ class MoviePrepareTests(PrepareHarness):
                     streams=(StreamInfo(index=0, codec_type="video"),)
                 )
 
-            def execute(plan: EmbedPlan) -> EmbedResult:
+            def execute(
+                plan: EmbedPlan,
+                **_kwargs: object,
+            ) -> EmbedResult:
                 plans.append(plan)
                 return embed_result(plan)
 
@@ -574,7 +584,10 @@ class MoviePrepareTests(PrepareHarness):
                     streams=(StreamInfo(index=0, codec_type="video"),)
                 )
 
-            def execute(plan: EmbedPlan) -> EmbedResult:
+            def execute(
+                plan: EmbedPlan,
+                **_kwargs: object,
+            ) -> EmbedResult:
                 plans.append(plan)
                 return embed_result(plan)
 
@@ -662,7 +675,10 @@ class MoviePrepareTests(PrepareHarness):
                     )
                 )
 
-            def execute(plan: EmbedPlan) -> EmbedResult:
+            def execute(
+                plan: EmbedPlan,
+                **_kwargs: object,
+            ) -> EmbedResult:
                 plans.append(plan)
                 commands.append(build_ffmpeg_command(plan))
                 return embed_result(plan)
@@ -814,7 +830,10 @@ class SubtitleFlowTests(PrepareHarness):
 
             plans: list[EmbedPlan] = []
 
-            def execute(plan: EmbedPlan) -> EmbedResult:
+            def execute(
+                plan: EmbedPlan,
+                **_kwargs: object,
+            ) -> EmbedResult:
                 plans.append(plan)
                 return embed_result(plan)
 
@@ -854,7 +873,10 @@ class SubtitleFlowTests(PrepareHarness):
             subtitle.write_bytes(b"subtitle")
             plans: list[EmbedPlan] = []
 
-            def execute(plan: EmbedPlan) -> EmbedResult:
+            def execute(
+                plan: EmbedPlan,
+                **_kwargs: object,
+            ) -> EmbedResult:
                 plans.append(plan)
                 return embed_result(plan)
 
@@ -904,7 +926,10 @@ class SubtitleFlowTests(PrepareHarness):
             )
             plans: list[EmbedPlan] = []
 
-            def execute(plan: EmbedPlan) -> EmbedResult:
+            def execute(
+                plan: EmbedPlan,
+                **_kwargs: object,
+            ) -> EmbedResult:
                 plans.append(plan)
                 return embed_result(plan)
 
@@ -967,7 +992,10 @@ class SubtitleFlowTests(PrepareHarness):
                 (episode_dir / f"{episode} POR.srt").write_bytes(b"subtitle")
             plans: list[EmbedPlan] = []
 
-            def execute(plan: EmbedPlan) -> EmbedResult:
+            def execute(
+                plan: EmbedPlan,
+                **_kwargs: object,
+            ) -> EmbedResult:
                 plans.append(plan)
                 return embed_result(plan)
 
@@ -1039,7 +1067,10 @@ class SubtitleFlowTests(PrepareHarness):
             )
             plans: list[EmbedPlan] = []
 
-            def execute(plan: EmbedPlan) -> EmbedResult:
+            def execute(
+                plan: EmbedPlan,
+                **_kwargs: object,
+            ) -> EmbedResult:
                 plans.append(plan)
                 return embed_result(plan)
 
@@ -1103,7 +1134,10 @@ class SubtitleFlowTests(PrepareHarness):
             )
             plans: list[EmbedPlan] = []
 
-            def execute(plan: EmbedPlan) -> EmbedResult:
+            def execute(
+                plan: EmbedPlan,
+                **_kwargs: object,
+            ) -> EmbedResult:
                 plans.append(plan)
                 return embed_result(plan)
 
@@ -1153,7 +1187,10 @@ class SubtitleFlowTests(PrepareHarness):
 
             plans: list[EmbedPlan] = []
 
-            def execute(plan: EmbedPlan) -> EmbedResult:
+            def execute(
+                plan: EmbedPlan,
+                **_kwargs: object,
+            ) -> EmbedResult:
                 plans.append(plan)
                 return embed_result(plan)
 
@@ -1214,7 +1251,10 @@ class SubtitleFlowTests(PrepareHarness):
             )
             plans: list[EmbedPlan] = []
 
-            def execute(plan: EmbedPlan) -> EmbedResult:
+            def execute(
+                plan: EmbedPlan,
+                **_kwargs: object,
+            ) -> EmbedResult:
                 plans.append(plan)
                 return embed_result(plan)
 
@@ -1262,7 +1302,10 @@ class SubtitleFlowTests(PrepareHarness):
 
             plans: list[EmbedPlan] = []
 
-            def execute(plan: EmbedPlan) -> EmbedResult:
+            def execute(
+                plan: EmbedPlan,
+                **_kwargs: object,
+            ) -> EmbedResult:
                 plans.append(plan)
                 return embed_result(plan)
 
@@ -1333,7 +1376,75 @@ class SubtitleFlowTests(PrepareHarness):
             execute.assert_not_called()
 
 
+    def test_late_subtitle_input_must_be_backed_up(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            subtitle = root / "Movie.en.srt"
+            video.write_bytes(b"video")
+            subtitle.write_bytes(b"subtitle")
+            source = SubtitleSource(
+                path=subtitle,
+                index_path=None,
+                language=None,
+                flags=(),
+                codec_name="subrip",
+                stream_count=1,
+                is_image=False,
+            )
+            plan = EmbedPlan(
+                video=video,
+                output=video,
+                output_container=".mkv",
+                options=EmbedOptions(),
+                default_language=None,
+                sources=(source,),
+                existing_subtitle_count=0,
+                default_source_index=0,
+            )
+            stderr = io.StringIO()
+
+            with patch(
+                "media_tool.prepare_cli.build_embed_plan",
+                return_value=plan,
+            ), patch(
+                "media_tool.prepare_cli.execute_embed_plan",
+            ) as execute, redirect_stderr(stderr):
+                result = _embed_subtitles(
+                    video,
+                    plan.options,
+                    protected_paths=frozenset({video.resolve()}),
+                )
+
+            self.assertFalse(result)
+            execute.assert_not_called()
+            self.assertIn(
+                "not included in the prepare backup",
+                stderr.getvalue(),
+            )
+            self.assertIn(subtitle.name, stderr.getvalue())
+
+
 class FailureTests(PrepareHarness):
+    def test_invalid_language_aborts_before_any_mutation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Show s01e01.mkv"
+            source.write_bytes(b"original")
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "tv", "--language", "not-a-language"],
+            )
+
+            self.assertEqual(status, 1)
+            self.assertIn("unknown default language", stderr)
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertFalse((root / "Show S01E01.mkv").exists())
+            self.confirm.assert_not_called()
+            self.strip.assert_not_called()
+            self.embed.assert_not_called()
+
     def test_strip_failure_stops_subtitles_and_later_videos(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1489,6 +1600,95 @@ class RollbackTests(PrepareHarness):
                 self.assertEqual((root / name).read_bytes(), data)
             self.assertFalse((root / "Show S01E01.mkv").exists())
             self.assertFalse(tuple(root.parent.glob("backup_*")))
+
+    def test_rollback_removes_retained_strip_backup(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "library"
+            root.mkdir()
+            source = root / "Show s01e01.mkv"
+            source.write_bytes(b"original")
+            backup = source.with_name("Show S01E01.mkv_20260101.bak")
+
+            def strip(video: Path, keep: bool) -> StripResult:
+                del keep
+                backup.write_bytes(video.read_bytes())
+                self.replace_bytes(video, b"stripped")
+                return StripResult(
+                    output=video,
+                    backup_path=backup,
+                    command=(),
+                )
+
+            status, _, stderr = self.run_cli(
+                root,
+                ["--type", "tv"],
+                strip=strip,
+                embed=lambda video, options: False,
+            )
+
+            self.assertEqual(status, 1)
+            self.assertIn("Rolled back completed prepare stages", stderr)
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertFalse(backup.exists())
+            self.assertFalse((root / "Show S01E01.mkv").exists())
+
+    def test_interrupt_during_stage_rolls_back(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "library"
+            root.mkdir()
+            source = root / "Show s01e01.mkv"
+            source.write_bytes(b"original")
+
+            def strip(video: Path, keep: bool) -> bool:
+                del keep
+                self.replace_bytes(video, b"partial")
+                raise KeyboardInterrupt
+
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_cli(
+                    root,
+                    ["--type", "tv"],
+                    strip=strip,
+                )
+
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertFalse((root / "Show S01E01.mkv").exists())
+            self.assertFalse(tuple(root.parent.glob("backup_*")))
+
+    def test_interrupt_during_rename_rolls_back_earlier_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "library"
+            root.mkdir()
+            originals = {
+                "Show s01e01.mkv": b"first original",
+                "Show s01e02.mkv": b"second original",
+            }
+            for name, data in originals.items():
+                (root / name).write_bytes(data)
+            failed_source = root / "Show s01e02.mkv"
+            original_rename = Path.rename
+
+            def interrupt_second(
+                source: Path,
+                destination: Path,
+            ) -> None:
+                if source == failed_source:
+                    raise KeyboardInterrupt
+                original_rename(source, destination)
+
+            with patch.object(Path, "rename", new=interrupt_second):
+                status, _, stderr = self.run_cli(
+                    root,
+                    ["--type", "tv"],
+                )
+
+            self.assertEqual(status, 1)
+            self.assertIn("interrupted", stderr)
+            self.assertIn("Rolled back completed renames", stderr)
+            for name, data in originals.items():
+                self.assertEqual((root / name).read_bytes(), data)
+            self.assertFalse((root / "Show S01E01.mkv").exists())
+            self.assertFalse((root / "Show S01E02.mkv").exists())
 
     def test_canonicalized_season_target_uses_stable_backup_anchor(self) -> None:
         service = FakeLookupService(
@@ -1989,6 +2189,11 @@ class RollbackTests(PrepareHarness):
             source = root / "Show s01e01.mkv"
             source.write_bytes(b"original")
 
+            def strip(video: Path, keep: bool) -> bool:
+                del keep
+                video.write_bytes(b"modified")
+                return True
+
             with patch(
                 "media_tool.prepare_transaction.os.replace",
                 side_effect=OSError("injected restore failure"),
@@ -1996,6 +2201,7 @@ class RollbackTests(PrepareHarness):
                 status, _, stderr = self.run_cli(
                     root,
                     ["--type", "tv"],
+                    strip=strip,
                     embed=lambda video, options: False,
                 )
 
@@ -2003,6 +2209,44 @@ class RollbackTests(PrepareHarness):
             self.assertIn("rollback failed", stderr)
             self.assertIn("injected restore failure", stderr)
             self.assertIn("backup directory retained:", stderr)
+            backups = tuple(parent.glob("backup_*"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(
+                (backups[0] / source.name).read_bytes(),
+                b"original",
+            )
+
+    def test_rename_rollback_failure_retains_content_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "library"
+            root.mkdir()
+            source = root / "Show s01e01.mkv"
+            source.write_bytes(b"original")
+
+            def strip(video: Path, keep: bool) -> bool:
+                del keep
+                self.replace_bytes(video, b"modified")
+                return False
+
+            with patch(
+                "media_tool.prepare_cli.rollback_renames",
+                return_value=["injected rename rollback failure"],
+            ):
+                status, _, stderr = self.run_cli(
+                    root,
+                    ["--type", "tv"],
+                    strip=strip,
+                )
+
+            self.assertEqual(status, 1)
+            self.assertIn("injected rename rollback failure", stderr)
+            self.assertIn("backup directory retained:", stderr)
+            self.assertFalse(source.exists())
+            self.assertEqual(
+                (root / "Show S01E01.mkv").read_bytes(),
+                b"original",
+            )
             backups = tuple(parent.glob("backup_*"))
             self.assertEqual(len(backups), 1)
             self.assertEqual(

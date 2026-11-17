@@ -264,28 +264,39 @@ class FolderOrganizer:
         )
 
     def execute(self, plan: RenamePlan) -> tuple[RenameOperation, ...]:
+        if plan.errors:
+            raise ValueError(
+                "cannot execute a plan containing validation errors"
+            )
         execution_root = self.root
         self.created_directories = ()
-        for operation in plan.directory_operations:
-            if (
-                operation.destination.exists()
-                or operation.destination.is_symlink()
-            ):
-                raise RenameExecutionError(
-                    f"refusing to overwrite "
-                    f"{operation.destination.name!r}"
-                )
-            try:
-                operation.source.rename(operation.destination)
-            except OSError as error:
-                raise RenameExecutionError(
-                    f"failed to rename {operation.source.name!r}: {error}"
-                ) from error
-            try:
-                relative_root = self.root.relative_to(operation.source)
-            except ValueError:
-                continue
-            execution_root = operation.destination / relative_root
+        try:
+            for operation in plan.directory_operations:
+                if (
+                    operation.destination.exists()
+                    or operation.destination.is_symlink()
+                ):
+                    raise RenameExecutionError(
+                        f"refusing to overwrite "
+                        f"{operation.destination.name!r}"
+                    )
+                try:
+                    operation.source.rename(operation.destination)
+                except OSError as error:
+                    raise RenameExecutionError(
+                        f"failed to rename {operation.source.name!r}: {error}"
+                    ) from error
+                try:
+                    relative_root = self.root.relative_to(operation.source)
+                except ValueError:
+                    continue
+                execution_root = operation.destination / relative_root
+        except KeyboardInterrupt as error:
+            raise RenameExecutionError(
+                "directory rename interrupted",
+                (),
+                created_directories=self.created_directories,
+            ) from error
 
         rebased: list[tuple[RenameOperation, RenameOperation]] = []
         for operation in plan.operations:
@@ -335,6 +346,12 @@ class FolderOrganizer:
                 execution_root,
                 original_completed,
             )
+        except KeyboardInterrupt as error:
+            raise RenameExecutionError(
+                "directory cleanup interrupted",
+                original_completed,
+                created_directories=self.created_directories,
+            ) from error
         except RenameExecutionError as error:
             raise RenameExecutionError(
                 str(error),

@@ -26,12 +26,19 @@ from .subtitles import discover_subtitles
 _PREPARE_VIDEO_CONTAINERS = frozenset({".avi", ".m4v", ".mkv", ".mp4"})
 _EXTRA_DIRECTORIES = frozenset(
     {
+        "behindthescene",
         "behindthescenes",
+        "deletedscene",
         "deletedscenes",
+        "extra",
         "extras",
+        "featurette",
         "featurettes",
+        "interview",
         "interviews",
+        "sample",
         "samples",
+        "trailer",
         "trailers",
     }
 )
@@ -69,9 +76,17 @@ def _visible_files(directory: Path) -> tuple[Path, ...]:
     )
 
 
+def _raise_walk_error(error: OSError) -> None:
+    raise error
+
+
 def _visible_tree_files(directory: Path) -> tuple[Path, ...]:
     files: list[Path] = []
-    for current, dirnames, filenames in os.walk(directory, followlinks=False):
+    for current, dirnames, filenames in os.walk(
+        directory,
+        followlinks=False,
+        onerror=_raise_walk_error,
+    ):
         current_path = Path(current)
         dirnames[:] = sorted(
             name
