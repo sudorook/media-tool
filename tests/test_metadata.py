@@ -22,6 +22,7 @@ from media_tool.metadata import (
     StripOptions,
     StripPlan,
     StripResult,
+    _claim_backup_path,
     _image_executable,
     _install_output,
     _run_command,
@@ -178,7 +179,7 @@ class TitleTests(unittest.TestCase):
         # denylist entries in metadata.py, not incidental media filenames.
         source = Path("Movie.2020.mkv")
         cases = (
-            ("Movie.2020.1080p.BRRip.x264", ".x264"),
+            ("Movie.2020.1080p.BRRip.x264", ""),
             ("Movie.2020 - YIFY", ""),
             ("Movie.2020.GROUP-SARTRE", ""),
             ("Movie.2020.GROUP-WiNTeaM", ""),
@@ -447,7 +448,12 @@ class CommandTests(unittest.TestCase):
             [
                 "/bin/magick",
                 "/media/poster.jpg",
-                "-strip",
+                "-auto-orient",
+                "+profile",
+                "!icc,*",
+                "-set",
+                "comment",
+                "",
                 "/media/.poster.tmp.jpg",
             ],
         )
@@ -464,6 +470,25 @@ class CommandExecutionTests(unittest.TestCase):
 
         self.assertIs(result, completed)
         self.assertNotIn("shell", run.call_args.kwargs)
+        self.assertIs(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+        self.assertEqual(run.call_args.kwargs["timeout"], 3600)
+
+    def test_run_command_wraps_timeouts(self) -> None:
+        with patch(
+            "media_tool.metadata.subprocess.run",
+            side_effect=subprocess.TimeoutExpired(["tool"], 120),
+        ):
+            with self.assertRaisesRegex(
+                MetadataExecutionError,
+                "timed out after 120 seconds",
+            ) as raised:
+                _run_command(
+                    ["tool"],
+                    display_path=Path("a.mkv"),
+                    timeout=120,
+                )
+
+        self.assertEqual(raised.exception.command, ("tool",))
 
     def test_run_command_wraps_process_failures(self) -> None:
         with patch(
@@ -525,6 +550,30 @@ class CommandExecutionTests(unittest.TestCase):
 
 
 class InstallTests(unittest.TestCase):
+    def test_backup_path_claim_never_clobbers(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Movie.mkv"
+            source.write_bytes(b"original")
+            first = root / "Movie.mkv_20200101-000000.bak"
+            second = root / "Movie.mkv_20200101-000000.bak-01"
+            first.write_bytes(b"first")
+            second.write_bytes(b"second")
+
+            with patch(
+                "media_tool.metadata.datetime",
+            ) as clock:
+                clock.now.return_value.strftime.return_value = "20200101-000000"
+                claimed = _claim_backup_path(source)
+
+            self.assertEqual(
+                claimed,
+                root / "Movie.mkv_20200101-000000.bak-02",
+            )
+            self.assertEqual(first.read_bytes(), b"first")
+            self.assertEqual(second.read_bytes(), b"second")
+            self.assertEqual(claimed.read_bytes(), b"")
+
     def test_install_replaces_source_and_removes_backup_by_default(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory, "Movie.mkv")
@@ -641,8 +690,9 @@ class ExecuteTests(unittest.TestCase):
             command: list[str],
             *,
             display_path: Path,
+            timeout: int,
         ) -> subprocess.CompletedProcess[str]:
-            del display_path
+            del display_path, timeout
             commands.append(command)
             output = Path(command[-1].removeprefix("file:"))
             if write_output:
@@ -721,7 +771,18 @@ class ExecuteTests(unittest.TestCase):
             ):
                 result, commands = self.run_execute(plan)
 
-            self.assertEqual(commands[0][:3], ["/bin/magick", str(source), "-strip"])
+            self.assertEqual(
+                commands[0][:6],
+                [
+                    "/bin/magick",
+                    str(source),
+                    "-auto-orient",
+                    "+profile",
+                    "!icc,*",
+                    "-set",
+                ],
+            )
+            self.assertNotIn("-strip", commands[0])
             self.assertEqual(source.read_bytes(), b"stripped")
             self.assertEqual(result.command[0], "/bin/magick")
 
@@ -801,8 +862,9 @@ class ExecuteTests(unittest.TestCase):
                 command: list[str],
                 *,
                 display_path: Path,
+                timeout: int,
             ) -> subprocess.CompletedProcess[str]:
-                del display_path
+                del display_path, timeout
                 temporary = Path(command[-1].removeprefix("file:"))
                 temporary.write_bytes(b"partial output")
                 raise MetadataExecutionError("ffmpeg failed")

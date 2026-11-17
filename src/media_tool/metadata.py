@@ -34,6 +34,8 @@ from .probe import (
 
 _PROBE_SIZE = "1G"
 _ANALYZE_DURATION = "1G"
+_FFMPEG_TIMEOUT_SECONDS = 3600
+_IMAGE_TIMEOUT_SECONDS = 120
 _IMAGE_SUFFIXES = frozenset({".jpeg", ".jpg"})
 _TEMPORARY_DIRECTORY_PREFIX = ".media-tool-"
 _MP4_FORMATS = frozenset(
@@ -231,17 +233,12 @@ def build_strip_plan(
 
 def _dynamic_title_patterns(source: Path) -> tuple[tuple[re.Pattern[str], str], ...]:
     name = source.stem.replace(" ", ".")
-    lowered = name.casefold()
     release_suffix = (
         rf"^{re.escape(name)}"
         rf"(?:[ ._\-]+{_DYNAMIC_RELEASE_TOKEN})*"
         rf"(?:-[A-Za-z0-9]+)?$"
     )
     return (
-        (
-            re.compile(re.escape(lowered) + r".*brrip", re.IGNORECASE),
-            "",
-        ),
         (re.compile(release_suffix, re.IGNORECASE), ""),
         (re.compile(re.escape(name) + r" - YIFY"), ""),
         (re.compile(re.escape(name) + r"\..*-SARTRE"), ""),
@@ -398,7 +395,17 @@ def build_image_strip_command(
 
     if plan.kind != "image":
         raise ValueError("image command requested for a non-image plan")
-    return [executable, str(plan.source), "-strip", str(output)]
+    return [
+        executable,
+        str(plan.source),
+        "-auto-orient",
+        "+profile",
+        "!icc,*",
+        "-set",
+        "comment",
+        "",
+        str(output),
+    ]
 
 
 def _unique_backup_path(source: Path) -> Path:
@@ -410,6 +417,29 @@ def _unique_backup_path(source: Path) -> Path:
         candidate = base.with_name(f"{base.name}-{suffix:02d}")
         suffix += 1
     return candidate
+
+
+def _claim_backup_path(source: Path) -> Path:
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    base = source.with_name(f"{source.name}_{stamp}.bak")
+    suffix = 0
+    while True:
+        candidate = (
+            base
+            if suffix == 0
+            else base.with_name(f"{base.name}-{suffix:02d}")
+        )
+        try:
+            descriptor = os.open(
+                candidate,
+                os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                0o600,
+            )
+        except FileExistsError:
+            suffix += 1
+            continue
+        os.close(descriptor)
+        return candidate
 
 
 def _temporary_output_path(source: Path) -> Path:
@@ -459,6 +489,7 @@ def _run_command(
     command: Sequence[str],
     *,
     display_path: Path,
+    timeout: int = _FFMPEG_TIMEOUT_SECONDS,
 ) -> subprocess.CompletedProcess[str]:
     try:
         completed = subprocess.run(
@@ -467,7 +498,14 @@ def _run_command(
             encoding="utf-8",
             errors="replace",
             check=False,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
         )
+    except subprocess.TimeoutExpired as error:
+        raise MetadataExecutionError(
+            f"{command[0]} timed out after {timeout} seconds",
+            command=command,
+        ) from error
     except FileNotFoundError as error:
         raise MetadataExecutionError(
             f"{command[0]} executable not found",
@@ -500,10 +538,19 @@ def _install_output(
     *,
     keep: bool,
 ) -> Path | None:
-    backup_path = _unique_backup_path(source)
+    try:
+        backup_path = _claim_backup_path(source)
+    except OSError as error:
+        raise MetadataExecutionError(
+            f"cannot allocate backup for {source.name!r}: {error}"
+        ) from error
     try:
         source.rename(backup_path)
     except OSError as error:
+        try:
+            backup_path.unlink()
+        except OSError:
+            pass
         raise MetadataExecutionError(
             f"cannot back up {source.name!r}: {error}"
         ) from error
@@ -553,7 +600,16 @@ def execute_strip_plan(plan: StripPlan) -> StripResult:
                 output=temporary_output,
             )
 
-        _run_command(command, display_path=plan.source)
+        timeout = (
+            _IMAGE_TIMEOUT_SECONDS
+            if plan.kind == "image"
+            else _FFMPEG_TIMEOUT_SECONDS
+        )
+        _run_command(
+            command,
+            display_path=plan.source,
+            timeout=timeout,
+        )
         if (
             not temporary_output.is_file()
             or temporary_output.stat().st_size == 0
