@@ -681,9 +681,26 @@ def _strip_trailing_simple_flags(value: str) -> str:
     return value[: tokens[end].start].rstrip(_SEPARATORS)
 
 
+def _strip_trailing_subtitle_qualifiers(value: str) -> str:
+    tokens = _tokenize(value)
+    end = len(tokens)
+    while end:
+        key = _token_key(tokens[end - 1].text)
+        if key not in _SIMPLE_FLAGS and key not in _IGNORED_SUBTITLE_SUFFIXES:
+            break
+        end -= 1
+    if end == len(tokens):
+        return value
+    if end == 0:
+        return ""
+    return value[: tokens[end].start].rstrip(_SEPARATORS)
+
+
 def _prefix_has_language(value: str) -> bool:
     return (
-        _find_language_suffix_relaxed(_strip_trailing_simple_flags(value))
+        _find_language_suffix_relaxed(
+            _strip_trailing_subtitle_qualifiers(value)
+        )
         is not None
     )
 
@@ -717,9 +734,15 @@ def _split_metadata_suffix(
             if (
                 _is_numeric_title(token.text)
                 and end > 1
-                and token.gap_before != "-"
                 and _prefix_has_language(
                     stem[: token.start].rstrip(_SEPARATORS)
+                )
+                and not (
+                    token.gap_before == "-"
+                    and _find_language_suffix(
+                        stem[: token.start + len(token.text)].strip()
+                    )
+                    is not None
                 )
             ):
                 flags.append(token.text)
@@ -1255,8 +1278,17 @@ def normalize_filename_details(
         stem = strip_version_label(stem)
     stem = _strip_upload_title_descriptor(stem)
 
+    subtitle_version_suffix = ""
     if kind is MediaKind.SUBTITLE:
         metadata = parse_subtitle_metadata(stem)
+        version_match = _VERSION_SUFFIX_RE.search(metadata.title)
+        if version_match is not None:
+            subtitle_version_suffix = version_match.group(0)
+            metadata = MediaMetadata(
+                title=metadata.title[: version_match.start()].rstrip(),
+                language=metadata.language,
+                flags=metadata.flags,
+            )
     elif kind is MediaKind.AUDIO:
         title, language, _ = _split_metadata_suffix(stem, parse_flags=False)
         metadata = MediaMetadata(title=title, language=language)
@@ -1298,6 +1330,8 @@ def normalize_filename_details(
     else:
         title = ""
 
+    if title and subtitle_version_suffix:
+        title = f"{title}{subtitle_version_suffix}"
     if title and version_label is not None and kind is MediaKind.VIDEO:
         title = f"{title} - {version_label}"
 
@@ -1340,7 +1374,7 @@ def _language_only_subtitle_companions(
     normalized_videos: dict[Path, NormalizedFilename],
     *,
     is_tv: bool,
-) -> tuple[dict[Path, NormalizedFilename], set[Path]]:
+) -> tuple[dict[Path, NormalizedFilename], set[Path], set[Path]]:
     video_paths_by_directory: dict[Path, list[Path]] = {}
     for source in selected:
         if (
@@ -1354,6 +1388,7 @@ def _language_only_subtitle_companions(
 
     companions: dict[Path, NormalizedFilename] = {}
     ambiguous: set[Path] = set()
+    mismatched: set[Path] = set()
     for source in selected:
         if (
             not source.is_file()
@@ -1393,6 +1428,7 @@ def _language_only_subtitle_companions(
                     None,
                 )
                 if episode is None or int(metadata.title) != episode[1]:
+                    mismatched.add(source)
                     continue
             else:
                 companion_parts.append(metadata.title)
@@ -1401,7 +1437,7 @@ def _language_only_subtitle_companions(
             name=f"{video_stem}.{companion_stem}{source.suffix}",
             metadata=normalized_video.metadata,
         )
-    return companions, ambiguous
+    return companions, ambiguous, mismatched
 
 
 def build_rename_plan(
@@ -1463,7 +1499,7 @@ def build_rename_plan(
         if normalized is not None:
             normalized_videos[source] = normalized
 
-    companion_overrides, ambiguous_companions = (
+    companion_overrides, ambiguous_companions, mismatched_companions = (
         _language_only_subtitle_companions(
             selected,
             normalized_videos,
@@ -1489,6 +1525,11 @@ def build_rename_plan(
             override = companion_overrides.get(source)
             if override is not None:
                 normalized = override
+            elif source in mismatched_companions:
+                raise InvalidFilenameError(
+                    f"{source.name!r} does not match the sibling episode "
+                    "number"
+                )
             elif source in ambiguous_companions:
                 raise InvalidFilenameError(
                     f"{source.name!r} has no unique sibling video for a "
@@ -1653,26 +1694,36 @@ def execute_rename_plan(
 
     completed: list[RenameOperation] = []
     created = created_directories if created_directories is not None else []
-    for operation in plan.operations:
-        if operation.destination.exists() or operation.destination.is_symlink():
-            raise RenameExecutionError(
-                f"refusing to overwrite {operation.destination.name!r}",
-                completed,
-                created_directories=created,
-            )
-        try:
-            if create_parents:
-                _create_parent_directories(
-                    operation.destination.parent,
-                    created,
+    try:
+        for operation in plan.operations:
+            if (
+                operation.destination.exists()
+                or operation.destination.is_symlink()
+            ):
+                raise RenameExecutionError(
+                    f"refusing to overwrite {operation.destination.name!r}",
+                    completed,
+                    created_directories=created,
                 )
-            operation.source.rename(operation.destination)
-        except OSError as error:
-            raise RenameExecutionError(
-                f"failed to rename {operation.source.name!r}: {error}",
-                completed,
-                created_directories=created,
-            ) from error
-        completed.append(operation)
+            try:
+                if create_parents:
+                    _create_parent_directories(
+                        operation.destination.parent,
+                        created,
+                    )
+                operation.source.rename(operation.destination)
+            except OSError as error:
+                raise RenameExecutionError(
+                    f"failed to rename {operation.source.name!r}: {error}",
+                    completed,
+                    created_directories=created,
+                ) from error
+            completed.append(operation)
+    except KeyboardInterrupt as error:
+        raise RenameExecutionError(
+            "rename interrupted",
+            completed,
+            created_directories=created,
+        ) from error
 
     return tuple(completed)

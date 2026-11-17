@@ -30,6 +30,7 @@ from media_tool import (
 )
 from media_tool.subtitles import (
     PreparedSubtitleSource,
+    _create_backup_directory,
     _move_to_backup,
     _temporary_output_path,
     _unique_backup_directory,
@@ -363,6 +364,24 @@ class DiscoveryTests(unittest.TestCase):
                     ("Movie (2023).es.10.srt", "es", ()),
                 ],
             )
+
+    def test_language_only_directory_file_rejects_multiple_siblings(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = root / "Show.S01E01.mkv"
+            second = root / "Show.S01E02.mkv"
+            first.write_bytes(b"")
+            second.write_bytes(b"")
+            subs = root / "Subs"
+            subs.mkdir()
+            (subs / "ENG.srt").write_bytes(b"")
+
+            candidates, _ = discover_subtitles(
+                first,
+                default_language=resolve_language("eng"),
+            )
+
+            self.assertEqual(candidates, ())
 
     def test_skips_symlinked_subtitles_and_directories(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1056,6 +1075,43 @@ Paris, Example Name
                 )
                 self.assertEqual(clean_subtitle_text(source, ".srt"), "")
 
+    def test_release_like_dialogue_with_year_is_preserved(self) -> None:
+        source = """1
+00:00:01,000 --> 00:00:02,000
+In 1999 the proper thing to do was wait.
+
+2
+00:00:03,000 --> 00:00:04,000
+In 1999 we switched to x264.
+"""
+        cleaned = clean_subtitle_text(source, ".srt")
+
+        self.assertIn("In 1999 the proper thing to do was wait.", cleaned)
+        self.assertIn("In 1999 we switched to x264.", cleaned)
+
+    def test_standalone_advertising_block_is_removed(self) -> None:
+        source = """Advertise your product or brand here
+
+1
+00:00:01,000 --> 00:00:02,000
+Hello.
+"""
+        self.assertEqual(
+            clean_subtitle_text(source, ".srt"),
+            "1\n00:00:01,000 --> 00:00:02,000\nHello.\n",
+        )
+
+    def test_ass_overrides_do_not_hide_credits(self) -> None:
+        source = """[Script Info]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\an8}Subtitles by Example Translator
+Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\\an8}Subtitles by Example Translator\\nHello
+"""
+        cleaned = clean_subtitle_text(source, ".ass")
+
+        self.assertNotIn("Subtitles by Example Translator\n", cleaned)
+        self.assertIn(",,Hello", cleaned)
+
     def test_ambiguous_dialogue_is_preserved(self) -> None:
         # OpenSubtitles is a production matcher token in subtitles.py; this
         # verifies a brand mention inside dialogue is not removed.
@@ -1164,11 +1220,19 @@ class ExecutionTests(unittest.TestCase):
                 output.write_bytes(b"new video")
                 return subprocess.CompletedProcess(command, 0, "", "")
 
-            with patch("media_tool.subtitles.subprocess.run", side_effect=fake_run):
+            with patch(
+                "media_tool.subtitles.subprocess.run",
+                side_effect=fake_run,
+            ) as run:
                 result = execute_embed_plan(plan)
 
             self.assertIsNotNone(result)
             assert result is not None
+            self.assertIs(
+                run.call_args.kwargs["stdin"],
+                subprocess.DEVNULL,
+            )
+            self.assertEqual(run.call_args.kwargs["timeout"], 3600)
             self.assertEqual(video.read_bytes(), b"new video")
             self.assertTrue(
                 (result.backup_dir / "Movie.mkv").exists()
@@ -1328,6 +1392,87 @@ class ExecutionTests(unittest.TestCase):
             self.assertTrue(
                 (result.backup_dir / "Subtitles" / "Movie.en.srt").exists()
             )
+
+    def test_skips_cleaned_empty_subtitle_with_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            advertisement = root / "Movie.en.srt"
+            dialogue = root / "Movie.fr.srt"
+            video.write_bytes(b"old video")
+            advertisement.write_text(
+                "1\n00:00:01,000 --> 00:00:02,000\n"
+                "Advertise your product or brand here\n",
+                encoding="utf-8",
+            )
+            dialogue.write_text(
+                "1\n00:00:03,000 --> 00:00:04,000\nBonjour\n",
+                encoding="utf-8",
+            )
+            plan = make_plan(
+                root,
+                (
+                    make_source(advertisement),
+                    make_source(dialogue, language="fr"),
+                ),
+                output=video,
+                default_index=0,
+            )
+            warnings: list[str] = []
+
+            def fake_run(
+                command: list[str],
+                **kwargs: object,
+            ) -> subprocess.CompletedProcess:
+                del kwargs
+                output = Path(command[-1].removeprefix("file:"))
+                output.write_bytes(b"new video")
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            with patch(
+                "media_tool.subtitles.subprocess.run",
+                side_effect=fake_run,
+            ):
+                result = execute_embed_plan(
+                    plan,
+                    warning_reporter=warnings.append,
+                )
+
+            self.assertIsNotNone(result)
+            self.assertEqual(len(warnings), 1)
+            self.assertIn("Movie.en.srt", warnings[0])
+            self.assertTrue(advertisement.exists())
+            self.assertFalse(dialogue.exists())
+
+    def test_all_inputs_skipped_is_noop_after_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            subtitle = root / "Movie.en.srt"
+            video.write_bytes(b"old video")
+            subtitle.write_text(
+                "1\n00:00:01,000 --> 00:00:02,000\n"
+                "Advertise your product or brand here\n",
+                encoding="utf-8",
+            )
+            plan = make_plan(
+                root,
+                (make_source(subtitle),),
+                output=video,
+            )
+            warnings: list[str] = []
+
+            with patch("media_tool.subtitles.subprocess.run") as run:
+                result = execute_embed_plan(
+                    plan,
+                    warning_reporter=warnings.append,
+                )
+
+            self.assertIsNone(result)
+            self.assertEqual(len(warnings), 1)
+            run.assert_not_called()
+            self.assertEqual(video.read_bytes(), b"old video")
+            self.assertTrue(subtitle.exists())
 
     def test_noop_does_not_run_ffmpeg(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1538,6 +1683,32 @@ class ExecutionTests(unittest.TestCase):
 
             self.assertEqual(first.read_text(encoding="utf-8"), "first")
 
+    def test_ffmpeg_timeout_is_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            subtitle = root / "Movie.en.srt"
+            video.write_bytes(b"old video")
+            subtitle.write_text("subtitle", encoding="utf-8")
+            plan = make_plan(
+                root,
+                (make_source(subtitle),),
+                output=video,
+            )
+
+            with patch(
+                "media_tool.subtitles.subprocess.run",
+                side_effect=subprocess.TimeoutExpired(["ffmpeg"], 3600),
+            ):
+                with self.assertRaisesRegex(
+                    SubtitleExecutionError,
+                    "timed out after 3600 seconds",
+                ):
+                    execute_embed_plan(plan)
+
+            self.assertEqual(video.read_bytes(), b"old video")
+            self.assertTrue(subtitle.exists())
+
     def test_backup_directories_are_unique(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1546,6 +1717,16 @@ class ExecutionTests(unittest.TestCase):
             second = _unique_backup_directory(root)
 
             self.assertNotEqual(first, second)
+
+    def test_backup_directory_creation_retries_races(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = _create_backup_directory(root)
+            second = _create_backup_directory(root)
+
+            self.assertNotEqual(first, second)
+            self.assertTrue(first.is_dir())
+            self.assertTrue(second.is_dir())
 
 
 if __name__ == "__main__":

@@ -124,7 +124,13 @@ def _embed(arguments: argparse.Namespace) -> int:
         print("Subtitles: none external; stripping existing tracks.")
 
     try:
-        result = execute_embed_plan(plan)
+        result = execute_embed_plan(
+            plan,
+            warning_reporter=lambda message: print(
+                f"warning: {message}",
+                file=sys.stderr,
+            ),
+        )
     except (SubtitleError, SubtitleExecutionError) as error:
         if isinstance(error, SubtitleExecutionError):
             for original in error.completed:

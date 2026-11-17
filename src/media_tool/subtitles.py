@@ -14,7 +14,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -30,7 +30,10 @@ from .ffmpeg import (
 from .naming import (
     SUBTITLE_EXTENSIONS,
     LanguageTag,
+    MediaKind,
     MediaProbeError,
+    classify_media,
+    is_extra_media,
     parse_subtitle_metadata,
     resolve_language,
 )
@@ -38,6 +41,7 @@ from .probe import MediaInfo, StreamInfo, probe_media
 
 _VIDEO_CONTAINERS = frozenset({".avi", ".m4v", ".mkv", ".mp4"})
 _CONTAINER_CHOICES = frozenset({"m4v", "mkv", "mp4"})
+_FFMPEG_TIMEOUT_SECONDS = 3600
 _TEMPORARY_DIRECTORY_PREFIX = ".media-tool-"
 _SUBTITLE_DIRECTORIES = frozenset({"subs", "subtitles"})
 _SUBTITLE_SUFFIXES = SUBTITLE_EXTENSIONS | frozenset({".idx"})
@@ -105,9 +109,11 @@ _URL_RE = re.compile(
     r")"
 )
 _RELEASE_NAME_RE = re.compile(
-    r"(?i)(?:^|[.\s_-])(?:19|20)\d{2}(?:[.\s_-]|$).*"
-    r"(?:480p|576p|720p|1080p|2160p|bluray|blu-ray|brrip|web-dl|webrip|"
-    r"x264|x265|h264|h265|hevc|repack|proper)"
+    r"(?i)^.*(?:19|20)\d{2}"
+    r"(?:[.\s_-]+(?:repack|proper))*"
+    r"[.\s_-]+(?:480p|576p|720p|1080p|2160p|bluray|blu-ray|brrip|"
+    r"web-dl|webrip|x264|x265|h264|h265|hevc)"
+    r".*$"
 )
 _CREDIT_PREFIX_RE = re.compile(
     r"(?ix)^(?:"
@@ -185,7 +191,7 @@ _CLEANUP_RULES = (
     _CleanupRule(_CREDIT_PREFIX_RE),
     _CleanupRule(_EMAIL_RE, continuation=True, full_line=True),
     _CleanupRule(_BRAND_RE, continuation=True, full_line=True),
-    _CleanupRule(_RELEASE_NAME_RE, continuation=True),
+    _CleanupRule(_RELEASE_NAME_RE, continuation=True, full_line=True),
     _CleanupRule(_URL_RE, continuation=True, full_line=True),
     _CleanupRule(
         re.compile(r"[A-Z][\w.'’-]*(?:[ ,]+[A-Z][\w.'’-]*){1,3}"),
@@ -445,6 +451,21 @@ def _matched_video_base(
     return None
 
 
+def _has_primary_sibling_video(video: Path) -> bool:
+    resolved_video = video.resolve()
+    for entry in video.parent.iterdir():
+        if (
+            entry.is_symlink()
+            or not entry.is_file()
+            or classify_media(entry.name) is not MediaKind.VIDEO
+            or is_extra_media(entry.name)
+        ):
+            continue
+        if entry.resolve() != resolved_video:
+            return True
+    return False
+
+
 def discover_subtitles(
     video: str | Path,
     *,
@@ -463,6 +484,7 @@ def discover_subtitles(
     bases = {video_path.stem, _strip_version_label(video_path.stem)}
     candidates: list[SubtitleCandidate] = []
     warnings: list[str] = []
+    has_primary_sibling = _has_primary_sibling_video(video_path)
 
     for entry in entries.values():
         suffix = entry.suffix.casefold()
@@ -506,7 +528,11 @@ def discover_subtitles(
                 matched_base = _matched_video_base(entry.stem, bases)
                 if matched_base is None:
                     metadata = parse_subtitle_metadata(entry.stem)
-                    if metadata.title or metadata.language is None:
+                    if (
+                        has_primary_sibling
+                        or metadata.title
+                        or metadata.language is None
+                    ):
                         continue
                     candidate = SubtitleCandidate(
                         path=entry,
@@ -1157,7 +1183,8 @@ def decode_subtitle_bytes(data: bytes) -> str:
 
 
 def _plain_line(line: str) -> str:
-    stripped = re.sub(r"<[^>]*>", "", line)
+    stripped = re.sub(r"\{[^}]*\}", "", line)
+    stripped = re.sub(r"<[^>]*>", "", stripped)
     stripped = html.unescape(stripped)
     return re.sub(r"\s+", " ", stripped).strip()
 
@@ -1214,7 +1241,8 @@ def _clean_block(block: str, timing_re: re.Pattern[str]) -> str | None:
         None,
     )
     if timing_index is None:
-        return block
+        text_lines = _clean_text_lines(lines)
+        return "\n".join(text_lines) if text_lines else None
     text_lines = _clean_text_lines(lines[timing_index + 1 :])
     if not text_lines:
         return None
@@ -1293,7 +1321,7 @@ def _clean_ass(text: str) -> str:
         if len(fields) <= text_index:
             output.append(line)
             continue
-        components = fields[text_index].split("\\N")
+        components = re.split(r"\\[Nn]", fields[text_index])
         cleaned = _clean_text_lines(components)
         if not cleaned:
             continue
@@ -1334,11 +1362,30 @@ def clean_subtitle_text(text: str, suffix: str) -> str:
     return _clean_generic(text)
 
 
+def _has_usable_cues(text: str, suffix: str) -> bool:
+    suffix = suffix.casefold()
+    if suffix == ".srt":
+        return _SRT_TIMING_RE.search(text) is not None
+    if suffix == ".vtt":
+        return _VTT_TIMING_RE.search(text) is not None
+    if suffix in {".ass", ".ssa"}:
+        return any(
+            _ASS_DIALOGUE_RE.match(line.strip()) is not None
+            for line in text.splitlines()
+        )
+    if suffix == ".smi":
+        return _SMI_SYNC_RE.search(text) is not None
+    return bool(_plain_line(text))
+
+
 def _prepare_sources(
     plan: EmbedPlan,
     staging_dir: Path,
-) -> tuple[PreparedSubtitleSource, ...]:
+    warning_reporter: Callable[[str], None] | None = None,
+) -> tuple[EmbedPlan, tuple[PreparedSubtitleSource, ...]]:
     prepared: list[PreparedSubtitleSource] = []
+    kept_sources: list[SubtitleSource] = []
+    skipped: list[str] = []
     for index, source in enumerate(plan.sources):
         if source.is_image:
             prepared.append(
@@ -1347,9 +1394,23 @@ def _prepare_sources(
                     input_path=source.path,
                 )
             )
+            kept_sources.append(source)
             continue
         text = decode_subtitle_bytes(source.path.read_bytes())
         cleaned = clean_subtitle_text(text, source.path.suffix)
+        suffix = source.path.suffix.casefold()
+        cues_removed = (
+            suffix in {".ass", ".ssa"}
+            and _has_usable_cues(text, suffix)
+            and not _has_usable_cues(cleaned, suffix)
+        ) or (
+            suffix == ".smi"
+            and _SMI_SYNC_RE.search(text) is not None
+            and not _has_usable_cues(cleaned, suffix)
+        )
+        if text.strip() and (not cleaned.strip() or cues_removed):
+            skipped.append(source.path.name)
+            continue
         staged_path = staging_dir / f"{index}-{source.path.name}"
         staged_path.write_text(cleaned, encoding="utf-8")
         prepared.append(
@@ -1358,7 +1419,43 @@ def _prepare_sources(
                 input_path=staged_path,
             )
         )
-    return tuple(prepared)
+        kept_sources.append(source)
+
+    if not skipped:
+        return plan, tuple(prepared)
+
+    if warning_reporter is not None:
+        for name in skipped:
+            warning_reporter(
+                f"skipping {name!r}: cleaning left no usable subtitle cues"
+            )
+
+    default_source_index = plan.default_source_index
+    if default_source_index is not None and kept_sources:
+        default_source = plan.sources[default_source_index]
+        try:
+            default_source_index = kept_sources.index(default_source)
+        except ValueError:
+            if plan.default_language is None:
+                raise SubtitleError(
+                    "cannot choose a default subtitle language"
+                )
+            default_source_index, errors = _choose_default_source(
+                kept_sources,
+                plan.default_language,
+                no_default=plan.options.no_default,
+            )
+            if errors:
+                raise SubtitleError("; ".join(errors))
+    else:
+        default_source_index = None
+
+    active_plan = replace(
+        plan,
+        sources=tuple(kept_sources),
+        default_source_index=default_source_index,
+    )
+    return active_plan, tuple(prepared)
 
 
 def _unique_backup_directory(directory: Path) -> Path:
@@ -1370,6 +1467,22 @@ def _unique_backup_directory(directory: Path) -> Path:
         candidate = directory / f"{base.name}-{suffix:02d}"
         suffix += 1
     return candidate
+
+
+def _create_backup_directory(directory: Path) -> Path:
+    candidate = _unique_backup_directory(directory)
+    suffix = 1
+    while True:
+        try:
+            candidate.mkdir()
+        except FileExistsError:
+            original = candidate
+            candidate = original.with_name(
+                f"{original.name}-{suffix:02d}"
+            )
+            suffix += 1
+            continue
+        return candidate
 
 
 def _temporary_output_path(output: Path) -> Path:
@@ -1495,7 +1608,11 @@ def _remove_empty_subtitle_directories(
             pass
 
 
-def execute_embed_plan(plan: EmbedPlan) -> EmbedResult | None:
+def execute_embed_plan(
+    plan: EmbedPlan,
+    *,
+    warning_reporter: Callable[[str], None] | None = None,
+) -> EmbedResult | None:
     """Embed subtitles and back up originals, or return ``None`` for a no-op."""
 
     if plan.errors:
@@ -1510,7 +1627,13 @@ def execute_embed_plan(plan: EmbedPlan) -> EmbedResult | None:
         command: list[str] = []
         try:
             try:
-                prepared = _prepare_sources(plan, Path(staging))
+                plan, prepared = _prepare_sources(
+                    plan,
+                    Path(staging),
+                    warning_reporter,
+                )
+                if not plan.sources and not plan.options.force:
+                    return None
                 temporary_output = _temporary_output_path(plan.output)
                 command = build_ffmpeg_command(
                     plan,
@@ -1535,7 +1658,15 @@ def execute_embed_plan(plan: EmbedPlan) -> EmbedResult | None:
                     encoding="utf-8",
                     errors="replace",
                     check=False,
+                    stdin=subprocess.DEVNULL,
+                    timeout=_FFMPEG_TIMEOUT_SECONDS,
                 )
+            except subprocess.TimeoutExpired as error:
+                raise SubtitleExecutionError(
+                    "ffmpeg timed out after "
+                    f"{_FFMPEG_TIMEOUT_SECONDS} seconds",
+                    command=command,
+                ) from error
             except FileNotFoundError as error:
                 raise SubtitleExecutionError(
                     "ffmpeg executable not found",
@@ -1582,7 +1713,7 @@ def execute_embed_plan(plan: EmbedPlan) -> EmbedResult | None:
             completed_originals: tuple[Path, ...] = ()
             backup_created = False
             try:
-                backup_dir.mkdir()
+                backup_dir = _create_backup_directory(plan.video.parent)
                 backup_created = True
                 originals = _backup_paths(plan.video, plan.sources)
                 try:

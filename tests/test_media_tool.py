@@ -9,6 +9,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from media_tool import (
     EpisodeContext,
@@ -241,9 +242,24 @@ class FilenameNormalizationTests(unittest.TestCase):
         self.assert_normalizes("Movie.ger.srt", "Movie.de.srt")
 
     def test_numbered_language_only_subtitles_are_idempotent(self) -> None:
-        for source in ("Movie.en.2.srt", "Movie.es.10.srt"):
+        for source in (
+            "Movie.en.2.srt",
+            "Movie.es.10.srt",
+            "Movie (2020) - 1080p 5.1ch.en.2.srt",
+        ):
             with self.subTest(source=source):
                 self.assert_normalizes(source, source)
+
+    def test_language_discriminator_separator_variants(self) -> None:
+        cases = {
+            "Movie.en.full.2.srt": "Movie.en.2.srt",
+            "Movie.en.2.full.srt": "Movie.en.2.srt",
+            "Movie.en-2.srt": "Movie.en.2.srt",
+            "Movie.es-419.srt": "Movie.es-419.srt",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assert_normalizes(source, expected)
 
     def test_subtitle_full_qualifiers_and_complex_languages(self) -> None:
         cases = {
@@ -1362,6 +1378,30 @@ class RenamePlanTests(unittest.TestCase):
                 },
             )
 
+    def test_mismatched_numbered_tv_subtitle_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Show.S01E01.mkv"
+            subtitle = root / "02 ENG.srt"
+            video.write_bytes(b"")
+            subtitle.write_bytes(b"")
+            calls: list[str] = []
+
+            def lookup(title: str) -> str:
+                calls.append(title)
+                return "Example Show (2020) S01E01"
+
+            plan = build_rename_plan(
+                root,
+                is_tv=True,
+                sources=(video, subtitle),
+                title_lookup=lookup,
+            )
+
+            self.assertTrue(plan.errors)
+            self.assertIn("does not match the sibling episode number", plan.errors[0])
+            self.assertEqual(calls, ["Show S01E01"])
+
     def test_title_lookup_corrects_companions_consistently(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1659,6 +1699,48 @@ class RenameExecutionTests(unittest.TestCase):
             self.assertEqual(
                 destination.read_text(encoding="utf-8"), "destination"
             )
+
+    def test_interruption_reports_completed_operations(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first_source = root / "A.2020.srt"
+            first_destination = root / "A (2020).srt"
+            second_source = root / "B.2020.srt"
+            second_destination = root / "B (2020).srt"
+            first_source.write_text("first", encoding="utf-8")
+            second_source.write_text("second", encoding="utf-8")
+            plan = RenamePlan(
+                operations=(
+                    RenameOperation(
+                        source=first_source,
+                        destination=first_destination,
+                    ),
+                    RenameOperation(
+                        source=second_source,
+                        destination=second_destination,
+                    ),
+                ),
+                errors=(),
+            )
+            original_rename = Path.rename
+
+            def interrupt_second(
+                source: Path,
+                destination: Path,
+            ) -> None:
+                if source == second_source:
+                    raise KeyboardInterrupt
+                original_rename(source, destination)
+
+            with patch.object(Path, "rename", new=interrupt_second):
+                with self.assertRaises(RenameExecutionError) as context:
+                    execute_rename_plan(plan)
+
+            self.assertEqual(
+                context.exception.completed,
+                (plan.operations[0],),
+            )
+            self.assertIn("interrupted", str(context.exception))
 
     def test_reports_completed_operations_after_partial_failure(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
