@@ -163,6 +163,7 @@ _RESOLUTION_TAGS = frozenset(
 )
 _EDITION_TAGS = frozenset(
     {
+        "bfi",
         "criterion",
         "d77",
         "directorscut",
@@ -180,6 +181,7 @@ _EDITION_TAGS = frozenset(
         "theatricalcut",
         "uncut",
         "unrated",
+        "upscale",
     }
 )
 _STRUCTURAL_TITLE_MARKERS = frozenset(

@@ -665,6 +665,14 @@ class FilenameNormalizationTests(unittest.TestCase):
             "1080p.BluRay.x265.HEVC.FLAC.DUAL-RELGROUP.mkv",
             "Example Crime (1967).mkv",
         )
+        self.assert_normalizes(
+            "Example.Movie.2020.BFI.Upscale."
+            "1080p.DVDRip.x265.HEVC.AAC-SARTRE.mkv",
+            "Example Movie (2020).mkv",
+        )
+        self.assert_normalizes(
+            "Movie.2020.Upscale.1080p.mkv", "Movie (2020).mkv"
+        )
 
     def test_540p_release_metadata_is_removed(self) -> None:
         self.assert_normalizes(
@@ -679,11 +687,14 @@ class FilenameNormalizationTests(unittest.TestCase):
         )
 
     def test_production_tag_tokens_can_be_title_words(self) -> None:
-        # Production matcher tokens only: Silence, Japanese, Radiance, and NF
-        # are edition/source tags in naming.py, not incidental media titles.
+        # Production matcher tokens only: Silence, Japanese, Radiance, BFI,
+        # Upscale, and NF are edition/source tags in naming.py, not incidental
+        # media titles.
         self.assert_normalizes("Silence.2016.mkv", "Silence (2016).mkv")
         self.assert_normalizes("Japanese.2010.mkv", "Japanese (2010).mkv")
         self.assert_normalizes("Radiance.2020.mkv", "Radiance (2020).mkv")
+        self.assert_normalizes("BFI.2020.mkv", "BFI (2020).mkv")
+        self.assert_normalizes("Upscale.2020.mkv", "Upscale (2020).mkv")
         self.assert_normalizes(
             "Example.Collection.2020.mkv", "Example Collection (2020).mkv"
         )

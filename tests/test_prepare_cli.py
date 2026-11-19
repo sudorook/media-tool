@@ -2403,6 +2403,29 @@ class LookupTests(PrepareHarness):
         notice = f"Looking up: {filename} -> Example Movie (1998)\n"
         self.assertEqual(stdout.count(notice), 1)
 
+    def test_strips_bfi_upscale_release_metadata_before_lookup(self) -> None:
+        service = FakeLookupService(
+            {"Example Movie (2020)": "Example Movie (2020)"}
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            filename = (
+                "Example.Movie.2020.BFI.Upscale."
+                "1080p.DVDRip.x265.HEVC.AAC-SARTRE.mkv"
+            )
+            (root / filename).write_bytes(b"")
+
+            status, stdout, stderr = self.run_cli(
+                root,
+                ["--type", "movie", "--lookup"],
+                service=service,
+            )
+
+        self.assertEqual(status, 0, stderr)
+        self.assertEqual(service.calls, ["Example Movie (2020)"])
+        notice = f"Looking up: {filename} -> Example Movie (2020)\n"
+        self.assertEqual(stdout.count(notice), 1)
+
     def test_preserves_dotted_acronym_in_lookup(self) -> None:
         service = FakeLookupService()
         with tempfile.TemporaryDirectory() as directory:
