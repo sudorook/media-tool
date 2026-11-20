@@ -630,13 +630,19 @@ class TvdbProvider(Provider):
         *,
         api_key: str,
         pin: str | None = None,
+        language: str | None = "eng",
         http: HttpClient | None = None,
     ) -> None:
         self.api_key = api_key
         self.pin = pin
+        normalized_language = (
+            language.strip().lower() if language is not None else ""
+        )
+        self.language = normalized_language or None
         self.http = http or HttpClient()
         self._token: str | None = None
         self._series_details: dict[str, Mapping[str, Any]] = {}
+        self._series_titles: dict[str, str | None] = {}
         self._season_episodes: dict[
             tuple[str, int],
             tuple[Mapping[str, Any], ...],
@@ -726,6 +732,103 @@ class TvdbProvider(Provider):
             )
         return tuple(matches)
 
+    def _series_title(
+        self,
+        identifier: str,
+        series_data: Mapping[str, Any],
+    ) -> str:
+        original_title = _provider_title(
+            series_data.get("name"),
+            "TVDB series title",
+        )
+        if self.language is None:
+            return original_title
+        if identifier not in self._series_titles:
+            translated_title: str | None
+            try:
+                payload = _require_object(
+                    self._json(
+                        f"/series/{identifier}/translations/{self.language}"
+                    ),
+                    "TVDB series translation response",
+                )
+            except ProviderRequestError as error:
+                if error.status != 404:
+                    raise
+                translated_title = None
+            else:
+                translation = _require_object(
+                    payload.get("data"),
+                    "TVDB series translation data",
+                )
+                translated_title = _optional_provider_title(
+                    translation.get("name"),
+                    "TVDB translated series title",
+                )
+            self._series_titles[identifier] = translated_title
+        return self._series_titles[identifier] or original_title
+
+    def _fetch_season_episodes(
+        self,
+        identifier: str,
+        season: int,
+        language: str | None,
+    ) -> tuple[Mapping[str, Any], ...]:
+        suffix = f"/{language}" if language is not None else ""
+        expected_page_path = (
+            f"/series/{identifier}/episodes/default{suffix}"
+        )
+        expected_page_url_path = f"/v4{expected_page_path}"
+        collected: list[Mapping[str, Any]] = []
+        next_url: str | None = None
+        followed: set[str] = set()
+        while True:
+            if len(followed) >= _TVDB_MAX_PAGES:
+                raise ProviderRequestError(
+                    "TVDB episode pagination has too many pages"
+                )
+            if next_url is None:
+                payload = self._json(
+                    expected_page_path,
+                    {"page": 0, "season": season},
+                )
+            else:
+                if next_url in followed:
+                    raise ProviderRequestError(
+                        "TVDB episode pagination repeats a page"
+                    )
+                followed.add(next_url)
+                payload = self._json(next_url)
+            response = _require_object(
+                payload,
+                "TVDB episode response",
+            )
+            episode_data = _require_object(
+                response.get("data"),
+                "TVDB episode data",
+            )
+            collected.extend(
+                _require_object(raw, "TVDB episode")
+                for raw in _require_list(
+                    episode_data.get("episodes"),
+                    "TVDB episodes",
+                )
+            )
+            links_value = episode_data.get("links")
+            if links_value is None:
+                break
+            links = _require_object(
+                links_value,
+                "TVDB episode links",
+            )
+            next_url = _tvdb_next_page(
+                links.get("next"),
+                expected_path=expected_page_url_path,
+            )
+            if next_url is None:
+                break
+        return tuple(collected)
+
     def details(
         self,
         match: ProviderMatch,
@@ -755,61 +858,36 @@ class TvdbProvider(Provider):
 
         assert query.season is not None
         season_key = (identifier, query.season)
-        expected_page_path = (
-            f"/series/{identifier}/episodes/default"
-        )
-        expected_page_url_path = f"/v4{expected_page_path}"
         episodes = self._season_episodes.get(season_key)
         if episodes is None:
-            collected: list[Mapping[str, Any]] = []
-            next_url: str | None = None
-            followed: set[str] = set()
-            while True:
-                if len(followed) >= _TVDB_MAX_PAGES:
-                    raise ProviderRequestError(
-                        "TVDB episode pagination has too many pages"
+            if self.language is None:
+                episodes = self._fetch_season_episodes(
+                    identifier,
+                    query.season,
+                    None,
+                )
+            else:
+                try:
+                    episodes = self._fetch_season_episodes(
+                        identifier,
+                        query.season,
+                        self.language,
                     )
-                if next_url is None:
-                    payload = self._json(
-                        expected_page_path,
-                        {"page": 0, "season": query.season},
+                except ProviderRequestError as error:
+                    if error.status != 404:
+                        raise
+                    episodes = self._fetch_season_episodes(
+                        identifier,
+                        query.season,
+                        None,
                     )
                 else:
-                    if next_url in followed:
-                        raise ProviderRequestError(
-                            "TVDB episode pagination repeats a page"
+                    if not episodes:
+                        episodes = self._fetch_season_episodes(
+                            identifier,
+                            query.season,
+                            None,
                         )
-                    followed.add(next_url)
-                    payload = self._json(next_url)
-                response = _require_object(
-                    payload,
-                    "TVDB episode response",
-                )
-                episode_data = _require_object(
-                    response.get("data"),
-                    "TVDB episode data",
-                )
-                collected.extend(
-                    _require_object(raw, "TVDB episode")
-                    for raw in _require_list(
-                        episode_data.get("episodes"),
-                        "TVDB episodes",
-                    )
-                )
-                links_value = episode_data.get("links")
-                if links_value is None:
-                    break
-                links = _require_object(
-                    links_value,
-                    "TVDB episode links",
-                )
-                next_url = _tvdb_next_page(
-                    links.get("next"),
-                    expected_path=expected_page_url_path,
-                )
-                if next_url is None:
-                    break
-            episodes = tuple(collected)
             self._season_episodes[season_key] = episodes
 
         for episode in episodes:
@@ -829,10 +907,7 @@ class TvdbProvider(Provider):
                 provider=self.name,
                 identifier=match.identifier,
                 media_type="tv",
-                title=_provider_title(
-                    series_data.get("name"),
-                    "TVDB series title",
-                ),
+                title=self._series_title(identifier, series_data),
                 year=_year(series_data.get("year"), "TVDB series year"),
                 season=query.season,
                 episode=query.episode,

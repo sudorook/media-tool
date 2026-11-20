@@ -558,7 +558,12 @@ class TvdbTests(unittest.TestCase):
             raise AssertionError(path)
 
         http.json_handler = handler
-        provider = TvdbProvider(api_key="key", pin="1234", http=http)
+        provider = TvdbProvider(
+            api_key="key",
+            pin="1234",
+            language=None,
+            http=http,
+        )
         query = LookupQuery("tv", "Example Drama", year=2008, season=1, episode=1)
 
         result = provider.details(provider.search(query)[0], query)
@@ -606,7 +611,11 @@ class TvdbTests(unittest.TestCase):
             raise AssertionError(path)
 
         http.json_handler = handler
-        provider = TvdbProvider(api_key="key", http=http)
+        provider = TvdbProvider(
+            api_key="key",
+            language=None,
+            http=http,
+        )
         match = ProviderMatch("tvdb", "90001", "Example Drama", 2008)
 
         first = provider.details(
@@ -678,7 +687,11 @@ class TvdbTests(unittest.TestCase):
             raise AssertionError(path)
 
         http.json_handler = handler
-        provider = TvdbProvider(api_key="key", http=http)
+        provider = TvdbProvider(
+            api_key="key",
+            language=None,
+            http=http,
+        )
         match = ProviderMatch("tvdb", "90001", "Example Drama", 2008)
         query = LookupQuery("tv", "Example Drama", season=1, episode=5)
 
@@ -724,7 +737,11 @@ class TvdbTests(unittest.TestCase):
                     raise AssertionError(path)
 
                 http.json_handler = handler
-                provider = TvdbProvider(api_key="key", http=http)
+                provider = TvdbProvider(
+                    api_key="key",
+                    language=None,
+                    http=http,
+                )
                 match = ProviderMatch(
                     "tvdb",
                     "90001",
@@ -768,7 +785,11 @@ class TvdbTests(unittest.TestCase):
             raise AssertionError(path)
 
         http.json_handler = handler
-        provider = TvdbProvider(api_key="key", http=http)
+        provider = TvdbProvider(
+            api_key="key",
+            language=None,
+            http=http,
+        )
 
         result = provider.details(
             ProviderMatch("tvdb", "90001", "Example Drama", 2008),
@@ -795,9 +816,275 @@ class TvdbTests(unittest.TestCase):
             return {"data": []}
 
         http.json_handler = handler
-        provider = TvdbProvider(api_key="key", http=http)
+        provider = TvdbProvider(
+            api_key="key",
+            language=None,
+            http=http,
+        )
         self.assertEqual(provider.search(LookupQuery("tv", "Show")), ())
         self.assertEqual(calls["count"], 2)
+
+    def test_prefers_english_series_and_episode_titles(self) -> None:
+        http = FakeHttp()
+
+        def handler(url, headers):
+            path = urllib.parse.urlsplit(url).path
+            if path == "/v4/login":
+                return {"data": {"token": "jwt"}}
+            if path == "/v4/series/90001/extended":
+                return {"data": {"name": "Original Series", "year": "2008"}}
+            if path == "/v4/series/90001/translations/eng":
+                return {"data": {"name": "Example Series"}}
+            if path == "/v4/series/90001/episodes/default/eng":
+                return {
+                    "data": {
+                        "episodes": [
+                            {
+                                "seasonNumber": 1,
+                                "number": 1,
+                                "name": "First Example Episode",
+                            }
+                        ]
+                    }
+                }
+            raise AssertionError(path)
+
+        http.json_handler = handler
+        provider = TvdbProvider(api_key="key", http=http)
+
+        result = provider.details(
+            ProviderMatch("tvdb", "90001", "Original Series", 2008),
+            LookupQuery(
+                "tv",
+                "Example Series",
+                year=2008,
+                season=1,
+                episode=1,
+            ),
+        )
+
+        self.assertEqual(
+            result.display_title,
+            "Example Series (2008) S01E01 - First Example Episode",
+        )
+        paths = [
+            urllib.parse.urlsplit(url).path
+            for url, _headers in http.get_json_calls
+        ]
+        self.assertIn("/v4/series/90001/translations/eng", paths)
+        self.assertIn("/v4/series/90001/episodes/default/eng", paths)
+        self.assertNotIn("/v4/series/90001/episodes/default", paths)
+
+    def test_falls_back_to_original_titles_without_translations(self) -> None:
+        http = FakeHttp()
+
+        def handler(url, headers):
+            path = urllib.parse.urlsplit(url).path
+            if path == "/v4/login":
+                return {"data": {"token": "jwt"}}
+            if path == "/v4/series/90001/extended":
+                return {"data": {"name": "Original Drama", "year": "2008"}}
+            if path in (
+                "/v4/series/90001/translations/eng",
+                "/v4/series/90001/episodes/default/eng",
+            ):
+                raise ProviderRequestError("not found", status=404)
+            if path == "/v4/series/90001/episodes/default":
+                return {
+                    "data": {
+                        "episodes": [
+                            {
+                                "seasonNumber": 1,
+                                "number": 1,
+                                "name": "Original Episode",
+                            }
+                        ]
+                    }
+                }
+            raise AssertionError(path)
+
+        http.json_handler = handler
+        provider = TvdbProvider(api_key="key", http=http)
+
+        result = provider.details(
+            ProviderMatch("tvdb", "90001", "Original Drama", 2008),
+            LookupQuery(
+                "tv",
+                "Example Drama",
+                season=1,
+                episode=1,
+            ),
+        )
+
+        self.assertEqual(
+            result.display_title,
+            "Original Drama (2008) S01E01 - Original Episode",
+        )
+        paths = [
+            urllib.parse.urlsplit(url).path
+            for url, _headers in http.get_json_calls
+        ]
+        self.assertIn("/v4/series/90001/episodes/default", paths)
+
+    def test_falls_back_to_original_episodes_when_translation_is_empty(
+        self,
+    ) -> None:
+        http = FakeHttp()
+
+        def handler(url, headers):
+            path = urllib.parse.urlsplit(url).path
+            if path == "/v4/login":
+                return {"data": {"token": "jwt"}}
+            if path == "/v4/series/90001/extended":
+                return {"data": {"name": "Original Drama", "year": "2008"}}
+            if path == "/v4/series/90001/translations/eng":
+                return {"data": {"name": "English Drama"}}
+            if path == "/v4/series/90001/episodes/default/eng":
+                return {"data": {"episodes": []}}
+            if path == "/v4/series/90001/episodes/default":
+                return {
+                    "data": {
+                        "episodes": [
+                            {
+                                "seasonNumber": 1,
+                                "number": 1,
+                                "name": "Original Episode",
+                            }
+                        ]
+                    }
+                }
+            raise AssertionError(path)
+
+        http.json_handler = handler
+        provider = TvdbProvider(api_key="key", http=http)
+
+        result = provider.details(
+            ProviderMatch("tvdb", "90001", "Original Drama", 2008),
+            LookupQuery(
+                "tv",
+                "Example Drama",
+                season=1,
+                episode=1,
+            ),
+        )
+
+        self.assertEqual(
+            result.display_title,
+            "English Drama (2008) S01E01 - Original Episode",
+        )
+
+    def test_caches_missing_series_translation(self) -> None:
+        http = FakeHttp()
+        calls = {"translations": 0}
+
+        def handler(url, headers):
+            path = urllib.parse.urlsplit(url).path
+            if path == "/v4/login":
+                return {"data": {"token": "jwt"}}
+            if path == "/v4/series/90001/extended":
+                return {"data": {"name": "Original Drama", "year": "2008"}}
+            if path == "/v4/series/90001/translations/eng":
+                calls["translations"] += 1
+                raise ProviderRequestError("not found", status=404)
+            if path == "/v4/series/90001/episodes/default/eng":
+                season = int(
+                    urllib.parse.parse_qs(
+                        urllib.parse.urlsplit(url).query
+                    )["season"][0]
+                )
+                return {
+                    "data": {
+                        "episodes": [
+                            {
+                                "seasonNumber": season,
+                                "number": 1,
+                                "name": f"Season {season}",
+                            }
+                        ]
+                    }
+                }
+            raise AssertionError(path)
+
+        http.json_handler = handler
+        provider = TvdbProvider(api_key="key", http=http)
+        match = ProviderMatch("tvdb", "90001", "Original Drama", 2008)
+
+        first = provider.details(
+            match,
+            LookupQuery("tv", "Example Drama", season=1, episode=1),
+        )
+        second = provider.details(
+            match,
+            LookupQuery("tv", "Example Drama", season=2, episode=1),
+        )
+
+        self.assertEqual(first.title, "Original Drama")
+        self.assertEqual(second.title, "Original Drama")
+        self.assertEqual(calls["translations"], 1)
+
+    def test_follows_paginated_translated_episodes(self) -> None:
+        http = FakeHttp()
+        pages: list[int] = []
+
+        def handler(url, headers):
+            path = urllib.parse.urlsplit(url).path
+            if path == "/v4/login":
+                return {"data": {"token": "jwt"}}
+            if path == "/v4/series/90001/extended":
+                return {"data": {"name": "Example Drama", "year": "2008"}}
+            if path == "/v4/series/90001/translations/eng":
+                return {"data": {"name": "Example Drama"}}
+            if path == "/v4/series/90001/episodes/default/eng":
+                page = int(
+                    urllib.parse.parse_qs(
+                        urllib.parse.urlsplit(url).query
+                    ).get("page", ["0"])[0]
+                )
+                pages.append(page)
+                if page == 0:
+                    return {
+                        "data": {
+                            "episodes": [
+                                {
+                                    "seasonNumber": 1,
+                                    "number": 1,
+                                    "name": "Pilot",
+                                }
+                            ],
+                            "links": {
+                                "next": (
+                                    "https://api4.thetvdb.com/v4/series/"
+                                    "90001/episodes/default/eng"
+                                    "?page=1&season=1"
+                                )
+                            },
+                        }
+                    }
+                return {
+                    "data": {
+                        "episodes": [
+                            {
+                                "seasonNumber": 1,
+                                "number": 5,
+                                "name": "English Matter",
+                            }
+                        ],
+                        "links": {"next": None},
+                    }
+                }
+            raise AssertionError(path)
+
+        http.json_handler = handler
+        provider = TvdbProvider(api_key="key", http=http)
+        match = ProviderMatch("tvdb", "90001", "Example Drama", 2008)
+        query = LookupQuery("tv", "Example Drama", season=1, episode=5)
+
+        first = provider.details(match, query)
+        second = provider.details(match, query)
+
+        self.assertEqual(first.episode_title, "English Matter")
+        self.assertEqual(second.episode_title, "English Matter")
+        self.assertEqual(pages, [0, 1])
 
     def test_rejects_movie_queries(self) -> None:
         provider = TvdbProvider(api_key="key", http=FakeHttp())

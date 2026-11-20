@@ -223,6 +223,10 @@ prompt. Entering an empty answer cancels the lookup.
 lookup fails. It still uses the network and is only tried when `--lookup` is
 enabled.
 
+TVDB TV lookups prefer English series and episode titles. When TVDB has no
+English translation, Media Tool uses the provider's original-language metadata
+instead. Search-result labels are not translated.
+
 ## Output names
 
 Movies are placed in their own directories, and each video gets a version label:
