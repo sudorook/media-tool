@@ -33,6 +33,7 @@ _HTTP_TIMEOUT_SECONDS = 15
 _MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 _TVDB_NON_CONTENT_SLUGS = frozenset({"create"})
 _TVDB_MAX_PAGES = 100
+_TVDB_EPISODE_PAGE_SIZE = 500
 _EPISODE_RE = re.compile(
     r"(?P<title>.+?)(?: \((?P<year>\d{4})\))? "
     r"(?P<code>S(?P<season>\d{2,})E(?P<episode>\d{2,}))"
@@ -782,22 +783,39 @@ class TvdbProvider(Provider):
         collected: list[Mapping[str, Any]] = []
         next_url: str | None = None
         followed: set[str] = set()
+        page_number = 0
+        manual_pages = 0
         while True:
-            if len(followed) >= _TVDB_MAX_PAGES:
-                raise ProviderRequestError(
-                    "TVDB episode pagination has too many pages"
-                )
             if next_url is None:
+                if manual_pages >= _TVDB_MAX_PAGES:
+                    raise ProviderRequestError(
+                        "TVDB episode pagination has too many pages"
+                    )
                 payload = self._json(
                     expected_page_path,
-                    {"page": 0, "season": season},
+                    {"page": page_number, "season": season},
                 )
+                manual_pages += 1
             else:
+                if len(followed) >= _TVDB_MAX_PAGES:
+                    raise ProviderRequestError(
+                        "TVDB episode pagination has too many pages"
+                    )
                 if next_url in followed:
                     raise ProviderRequestError(
                         "TVDB episode pagination repeats a page"
                     )
                 followed.add(next_url)
+                page_parameters = urllib.parse.parse_qs(
+                    urllib.parse.urlsplit(next_url).query
+                ).get("page")
+                if (
+                    page_parameters
+                    and page_parameters[-1].strip().isdecimal()
+                ):
+                    page_number = int(page_parameters[-1])
+                else:
+                    page_number += 1
                 payload = self._json(next_url)
             response = _require_object(
                 payload,
@@ -807,15 +825,33 @@ class TvdbProvider(Provider):
                 response.get("data"),
                 "TVDB episode data",
             )
-            collected.extend(
+            page_episodes = tuple(
                 _require_object(raw, "TVDB episode")
                 for raw in _require_list(
                     episode_data.get("episodes"),
                     "TVDB episodes",
                 )
             )
+            for episode in page_episodes:
+                if language is not None:
+                    season_number = _optional_int(
+                        episode.get("seasonNumber"),
+                        "TVDB season number",
+                    )
+                    if (
+                        season_number is not None
+                        and season_number != season
+                    ):
+                        continue
+                collected.append(episode)
             links_value = episode_data.get("links")
             if links_value is None:
+                if (
+                    language is not None
+                    and len(page_episodes) == _TVDB_EPISODE_PAGE_SIZE
+                ):
+                    page_number += 1
+                    continue
                 break
             links = _require_object(
                 links_value,

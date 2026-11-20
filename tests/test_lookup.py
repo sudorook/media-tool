@@ -1086,6 +1086,84 @@ class TvdbTests(unittest.TestCase):
         self.assertEqual(second.episode_title, "English Matter")
         self.assertEqual(pages, [0, 1])
 
+    def test_paginates_full_translated_pages_without_links(self) -> None:
+        http = FakeHttp()
+        pages: list[int] = []
+        calls = {"original_episodes": 0}
+        page_size = 500
+
+        def make_episode(season, number, name):
+            return {
+                "seasonNumber": season,
+                "number": number,
+                "name": name,
+            }
+
+        def handler(url, headers):
+            split = urllib.parse.urlsplit(url)
+            path = split.path
+            if path == "/v4/login":
+                return {"data": {"token": "jwt"}}
+            if path == "/v4/series/90001/extended":
+                return {"data": {"name": "Original Series", "year": "2008"}}
+            if path == "/v4/series/90001/translations/eng":
+                return {"data": {"name": "Example Series"}}
+            if path == "/v4/series/90001/episodes/default/eng":
+                parameters = urllib.parse.parse_qs(split.query)
+                page = int(parameters.get("page", ["0"])[0])
+                self.assertEqual(parameters.get("season"), ["13"])
+                pages.append(page)
+                if page == 0:
+                    episodes = [
+                        make_episode(
+                            12,
+                            number,
+                            f"Earlier Example {number}",
+                        )
+                        for number in range(1, page_size)
+                    ]
+                    episodes.append(
+                        make_episode(13, 56, "Example Episode 56")
+                    )
+                    return {"data": {"episodes": episodes}}
+                if page == 1:
+                    episodes = [
+                        make_episode(13, 100, "Example Episode 100")
+                    ]
+                    episodes.extend(
+                        make_episode(
+                            14,
+                            number,
+                            f"Later Example {number}",
+                        )
+                        for number in range(1, page_size)
+                    )
+                    return {"data": {"episodes": episodes}}
+                if page == 2:
+                    return {"data": {"episodes": []}}
+                raise AssertionError(page)
+            if path == "/v4/series/90001/episodes/default":
+                calls["original_episodes"] += 1
+                raise AssertionError(
+                    "original episodes should not be requested"
+                )
+            raise AssertionError(path)
+
+        http.json_handler = handler
+        provider = TvdbProvider(api_key="key", http=http)
+        match = ProviderMatch("tvdb", "90001", "Original Series", 2008)
+        query = LookupQuery("tv", "Example Series", season=13, episode=100)
+
+        first = provider.details(match, query)
+        second = provider.details(match, query)
+
+        self.assertEqual(first.display_title, (
+            "Example Series (2008) S13E100 - Example Episode 100"
+        ))
+        self.assertEqual(second, first)
+        self.assertEqual(pages, [0, 1, 2])
+        self.assertEqual(calls["original_episodes"], 0)
+
     def test_rejects_movie_queries(self) -> None:
         provider = TvdbProvider(api_key="key", http=FakeHttp())
         with self.assertRaisesRegex(LookupError, "TV series only"):
