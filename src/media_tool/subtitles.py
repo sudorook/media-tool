@@ -37,7 +37,13 @@ from .naming import (
     parse_subtitle_metadata,
     resolve_language,
 )
-from .probe import MediaInfo, StreamInfo, probe_media
+from .probe import (
+    MediaInfo,
+    StreamInfo,
+    copied_stream_mismatch,
+    count_stream_packets,
+    probe_media,
+)
 
 _VIDEO_CONTAINERS = frozenset({".avi", ".m4v", ".mkv", ".mp4"})
 _CONTAINER_CHOICES = frozenset({"m4v", "mkv", "mp4"})
@@ -1621,6 +1627,36 @@ def _remove_empty_subtitle_directories(
             pass
 
 
+def _verify_output(
+    plan: EmbedPlan,
+    temporary_output: Path,
+    command: Sequence[str],
+) -> None:
+    """Require the copied video/audio streams to survive the remux intact."""
+
+    try:
+        detail = copied_stream_mismatch(
+            count_stream_packets(
+                plan.video,
+                timeout=_FFMPEG_TIMEOUT_SECONDS,
+            ),
+            count_stream_packets(
+                temporary_output,
+                timeout=_FFMPEG_TIMEOUT_SECONDS,
+            ),
+        )
+    except MediaProbeError as error:
+        raise SubtitleExecutionError(
+            f"output verification failed: {error}",
+            command=command,
+        ) from error
+    if detail is not None:
+        raise SubtitleExecutionError(
+            f"output verification failed: {detail}",
+            command=command,
+        )
+
+
 def execute_embed_plan(
     plan: EmbedPlan,
     *,
@@ -1712,6 +1748,7 @@ def execute_embed_plan(
                     "(or created an empty one)",
                     command=command,
                 )
+            _verify_output(plan, temporary_output, command)
             try:
                 mode = stat.S_IMODE(plan.video.stat().st_mode)
                 temporary_output.chmod(mode)

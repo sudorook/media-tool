@@ -10,6 +10,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -18,6 +19,7 @@ from media_tool import (
     EmbedOptions,
     EmbedPlan,
     MediaInfo,
+    MediaProbeError,
     SubtitleExecutionError,
     SubtitleSource,
     build_embed_plan,
@@ -28,6 +30,7 @@ from media_tool import (
     execute_embed_plan,
     resolve_language,
 )
+from media_tool.probe import StreamPacketCount
 from media_tool.subtitles import (
     PreparedSubtitleSource,
     _create_backup_directory,
@@ -1322,6 +1325,18 @@ Hello there.
 
 
 class ExecutionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.packet_counts = (
+            StreamPacketCount(0, "video", "h264", 25),
+            StreamPacketCount(1, "audio", "aac", 40),
+        )
+        patcher = patch(
+            "media_tool.subtitles.count_stream_packets",
+            return_value=self.packet_counts,
+        )
+        self.count_packets = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_success_moves_originals_into_backup(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1844,6 +1859,116 @@ class ExecutionTests(unittest.TestCase):
             self.assertNotEqual(first, second)
             self.assertTrue(first.is_dir())
             self.assertTrue(second.is_dir())
+
+    def assert_verification_failure(
+        self,
+        side_effect: Callable[[Path], Callable[..., object]],
+        message: str,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            subtitle = root / "Movie.en.srt"
+            video.write_bytes(b"old video")
+            subtitle.write_text("subtitle", encoding="utf-8")
+            plan = make_plan(
+                root,
+                (make_source(subtitle),),
+                output=video,
+                default_index=0,
+            )
+
+            def fake_run(
+                command: list[str],
+                **kwargs: object,
+            ) -> subprocess.CompletedProcess:
+                del kwargs
+                output = Path(command[-1].removeprefix("file:"))
+                output.write_bytes(b"new video")
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            self.count_packets.side_effect = side_effect(video)
+            with patch(
+                "media_tool.subtitles.subprocess.run",
+                side_effect=fake_run,
+            ):
+                with self.assertRaisesRegex(
+                    SubtitleExecutionError,
+                    f"output verification failed: {message}",
+                ):
+                    execute_embed_plan(plan)
+
+            self.assertEqual(video.read_bytes(), b"old video")
+            self.assertEqual(
+                subtitle.read_text(encoding="utf-8"),
+                "subtitle",
+            )
+            self.assertFalse(any(root.glob("backup_*")))
+            self.assertEqual(list(root.glob(".media-tool-*")), [])
+
+    def test_packet_count_mismatch_preserves_originals(self) -> None:
+        dropped = (
+            StreamPacketCount(0, "video", "h264", 13),
+            StreamPacketCount(1, "audio", "aac", 40),
+        )
+
+        def counts(video: Path) -> Callable[..., object]:
+            def fake_count(path: Path, **kwargs: object) -> object:
+                del kwargs
+                return self.packet_counts if Path(path) == video else dropped
+
+            return fake_count
+
+        self.assert_verification_failure(counts, "video stream 0 differs")
+
+    def test_verification_probe_error_preserves_originals(self) -> None:
+        def counts(video: Path) -> Callable[..., object]:
+            def fake_count(path: Path, **kwargs: object) -> object:
+                del kwargs
+                if Path(path) == video:
+                    return self.packet_counts
+                raise MediaProbeError("ffprobe failed for 'Movie.mkv': boom")
+
+            return fake_count
+
+        self.assert_verification_failure(counts, ".*boom")
+
+    def test_verification_counts_original_before_output(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            subtitle = root / "Movie.en.srt"
+            video.write_bytes(b"old video")
+            subtitle.write_text("subtitle", encoding="utf-8")
+            plan = make_plan(
+                root,
+                (make_source(subtitle),),
+                output=video,
+                default_index=0,
+            )
+
+            def fake_run(
+                command: list[str],
+                **kwargs: object,
+            ) -> subprocess.CompletedProcess:
+                del kwargs
+                output = Path(command[-1].removeprefix("file:"))
+                output.write_bytes(b"new video")
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            with patch(
+                "media_tool.subtitles.subprocess.run",
+                side_effect=fake_run,
+            ):
+                execute_embed_plan(plan)
+
+            self.assertEqual(self.count_packets.call_count, 2)
+            first, second = self.count_packets.call_args_list
+            self.assertEqual(first.args[0], video)
+            self.assertNotEqual(second.args[0], video)
+            self.assertEqual(second.args[0].name, "Movie.mkv")
+            self.assertEqual(first.kwargs["timeout"], 3600)
+            self.assertEqual(second.kwargs["timeout"], 3600)
 
 
 if __name__ == "__main__":

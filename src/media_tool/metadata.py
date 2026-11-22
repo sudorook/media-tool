@@ -29,6 +29,8 @@ from .probe import (
     MediaInfo,
     MediaProbeError,
     StreamInfo,
+    copied_stream_mismatch,
+    count_stream_packets,
     probe_media,
 )
 
@@ -579,6 +581,40 @@ def _install_output(
     return None
 
 
+def _verify_output(
+    plan: StripPlan,
+    temporary_output: Path,
+    command: Sequence[str],
+) -> None:
+    """Require the copied video/audio streams to survive the rewrite intact."""
+
+    try:
+        detail = copied_stream_mismatch(
+            count_stream_packets(
+                plan.source,
+                probe_size=_PROBE_SIZE,
+                analyze_duration=_ANALYZE_DURATION,
+                timeout=_FFMPEG_TIMEOUT_SECONDS,
+            ),
+            count_stream_packets(
+                temporary_output,
+                probe_size=_PROBE_SIZE,
+                analyze_duration=_ANALYZE_DURATION,
+                timeout=_FFMPEG_TIMEOUT_SECONDS,
+            ),
+        )
+    except MediaProbeError as error:
+        raise MetadataExecutionError(
+            f"output verification failed: {error}",
+            command=command,
+        ) from error
+    if detail is not None:
+        raise MetadataExecutionError(
+            f"output verification failed: {detail}",
+            command=command,
+        )
+
+
 def execute_strip_plan(plan: StripPlan) -> StripResult:
     """Strip metadata and atomically replace the original file."""
 
@@ -619,6 +655,8 @@ def execute_strip_plan(plan: StripPlan) -> StripResult:
                 "(or created an empty one)",
                 command=command,
             )
+        if plan.kind == "video":
+            _verify_output(plan, temporary_output, command)
         try:
             mode = stat.S_IMODE(plan.source.stat().st_mode)
             temporary_output.chmod(mode)

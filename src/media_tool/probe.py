@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -101,6 +102,16 @@ class MediaInfo:
     streams: tuple[StreamInfo, ...]
     format_name: str | None = None
     chapters: tuple[ChapterInfo, ...] = ()
+
+
+@dataclass(frozen=True)
+class StreamPacketCount:
+    """The number of packets FFprobe read from one stream."""
+
+    index: int
+    codec_type: str
+    codec_name: str | None
+    packets: int
 
 
 def _optional_int(value: object, field: str) -> int | None:
@@ -330,6 +341,153 @@ def probe_media(
     )
 
 
+def _packet_count(value: object, position: int) -> int:
+    count: int | None = None
+    if isinstance(value, bool):
+        count = None
+    elif isinstance(value, int):
+        count = value
+    elif isinstance(value, str) and value.isascii() and value.isdecimal():
+        count = int(value)
+    if count is None or count < 0:
+        raise MediaProbeError(
+            f"FFprobe stream {position} has invalid packet count: {value!r}"
+        )
+    return count
+
+
+def _parse_packet_count(raw: Any, position: int) -> StreamPacketCount:
+    if not isinstance(raw, dict):
+        raise MediaProbeError(f"FFprobe stream {position} is not an object")
+    index = _optional_int(raw.get("index"), "index")
+    codec_type = _optional_str(raw.get("codec_type"), "codec_type")
+    if index is None or codec_type is None:
+        raise MediaProbeError(
+            f"FFprobe stream {position} is missing index or codec_type"
+        )
+    raw_count = raw.get("nb_read_packets")
+    if raw_count is None and codec_type.casefold() not in {"audio", "video"}:
+        # FFprobe omits the count for streams without packets, such as
+        # attachments. Only video and audio counts are compared.
+        packets = 0
+    else:
+        packets = _packet_count(raw_count, position)
+    return StreamPacketCount(
+        index=index,
+        codec_type=codec_type,
+        codec_name=_optional_str(raw.get("codec_name"), "codec_name"),
+        packets=packets,
+    )
+
+
+def count_stream_packets(
+    path: str | Path,
+    *,
+    probe_size: str | int | None = None,
+    analyze_duration: str | int | None = None,
+    timeout: int,
+) -> tuple[StreamPacketCount, ...]:
+    """Run FFprobe and return the packet count read from every stream."""
+
+    source = Path(path)
+    try:
+        resolved_path = source.resolve()
+    except (OSError, RuntimeError) as error:
+        raise MediaProbeError(
+            f"cannot resolve media path {source.name!r}: {error}"
+        ) from error
+
+    command = ["ffprobe"]
+    if probe_size is not None:
+        command.extend(["-probesize", str(probe_size)])
+    if analyze_duration is not None:
+        command.extend(["-analyzeduration", str(analyze_duration)])
+    command.extend(
+        [
+            "-v",
+            "error",
+            "-count_packets",
+            "-show_entries",
+            "stream=index,codec_type,codec_name,nb_read_packets",
+            "-of",
+            "json",
+            str(resolved_path),
+        ]
+    )
+    try:
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            timeout=timeout,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise MediaProbeError(
+            f"ffprobe timed out counting packets for {source.name!r}"
+        ) from error
+    except FileNotFoundError as error:
+        raise MediaProbeError("ffprobe executable not found") from error
+    except OSError as error:
+        raise MediaProbeError(f"cannot execute ffprobe: {error}") from error
+
+    if completed.returncode != 0:
+        detail = completed.stderr.strip() or "unknown FFprobe error"
+        raise MediaProbeError(f"ffprobe failed for {source.name!r}: {detail}")
+
+    try:
+        payload = json.loads(completed.stdout)
+    except json.JSONDecodeError as error:
+        raise MediaProbeError(
+            f"ffprobe returned invalid JSON for {source.name!r}"
+        ) from error
+
+    if not isinstance(payload, dict):
+        raise MediaProbeError("ffprobe JSON payload is not an object")
+    streams_raw = payload.get("streams")
+    if not isinstance(streams_raw, list):
+        raise MediaProbeError("ffprobe JSON payload has no stream list")
+    return tuple(
+        _parse_packet_count(stream, position)
+        for position, stream in enumerate(streams_raw)
+    )
+
+
+def copied_stream_mismatch(
+    source: Sequence[StreamPacketCount],
+    output: Sequence[StreamPacketCount],
+) -> str | None:
+    """Describe the first video/audio difference between two packet counts.
+
+    Streams are copied rather than re-encoded, so every video and audio stream
+    must keep its codec and packet count. Other stream types are ignored.
+    Returns ``None`` when the streams match.
+    """
+
+    kinds = {"audio", "video"}
+    expected = [item for item in source if item.codec_type.casefold() in kinds]
+    actual = [item for item in output if item.codec_type.casefold() in kinds]
+    if len(expected) != len(actual):
+        return (
+            f"original has {len(expected)} video/audio stream(s) but the "
+            f"output has {len(actual)}"
+        )
+    for position, (before, after) in enumerate(zip(expected, actual)):
+        if (
+            before.codec_type.casefold() != after.codec_type.casefold()
+            or before.codec_name != after.codec_name
+            or before.packets != after.packets
+        ):
+            return (
+                f"{before.codec_type} stream {position} differs: original has "
+                f"{before.packets} packet(s) ({before.codec_name or 'unknown'}"
+                f"), output has {after.packets} packet(s) "
+                f"({after.codec_name or 'unknown'}, {after.codec_type})"
+            )
+    return None
+
+
 def _default_or_first(streams: list[StreamInfo]) -> StreamInfo | None:
     for stream in streams:
         if stream.disposition.default:
@@ -448,6 +606,8 @@ __all__ = [
     "MediaProbeError",
     "StreamDisposition",
     "StreamInfo",
+    "copied_stream_mismatch",
+    "count_stream_packets",
     "format_version_label",
     "probe_media",
 ]

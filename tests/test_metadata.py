@@ -11,6 +11,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Callable
 from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
@@ -39,6 +40,7 @@ from media_tool.probe import (
     MediaInfo,
     MediaProbeError,
     StreamInfo,
+    StreamPacketCount,
 )
 from tests.support import make_stream
 
@@ -678,6 +680,18 @@ class InstallTests(unittest.TestCase):
 
 
 class ExecuteTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.packet_counts = (
+            StreamPacketCount(0, "video", "h264", 25),
+            StreamPacketCount(1, "audio", "aac", 40),
+        )
+        patcher = patch(
+            "media_tool.metadata.count_stream_packets",
+            return_value=self.packet_counts,
+        )
+        self.count_packets = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def run_execute(
         self,
         plan: StripPlan,
@@ -850,6 +864,89 @@ class ExecuteTests(unittest.TestCase):
             self.assertEqual(list(Path(directory).glob("*.tmp*")), [])
             self.assertEqual(list(Path(directory).glob("*.bak")), [])
             self.assertEqual(list(Path(directory).glob(".media-tool-*")), [])
+
+    def assert_verification_failure(
+        self,
+        fake_count: Callable[..., object],
+        message: str,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "Movie.mkv")
+            source.write_bytes(b"original")
+            plan = make_plan(
+                source,
+                streams=(make_stream(0, "video", language="eng"),),
+            )
+            self.count_packets.side_effect = fake_count
+
+            with self.assertRaisesRegex(
+                MetadataExecutionError,
+                f"output verification failed: {message}",
+            ):
+                self.run_execute(plan)
+
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertEqual(list(Path(directory).glob("*.bak")), [])
+            self.assertEqual(list(Path(directory).glob(".media-tool-*")), [])
+            self.assertEqual(
+                sorted(path.name for path in Path(directory).iterdir()),
+                ["Movie.mkv"],
+            )
+
+    def test_packet_count_mismatch_preserves_source(self) -> None:
+        dropped = (
+            StreamPacketCount(0, "video", "h264", 13),
+            StreamPacketCount(1, "audio", "aac", 40),
+        )
+
+        def fake_count(path: Path, **kwargs: object) -> object:
+            del kwargs
+            if path.parent.name.startswith(".media-tool-"):
+                return dropped
+            return self.packet_counts
+
+        self.assert_verification_failure(fake_count, "video stream 0 differs")
+
+    def test_verification_probe_error_preserves_source(self) -> None:
+        def fake_count(path: Path, **kwargs: object) -> object:
+            del kwargs
+            if not path.parent.name.startswith(".media-tool-"):
+                return self.packet_counts
+            raise MediaProbeError("ffprobe failed for 'Movie.mkv': boom")
+
+        self.assert_verification_failure(fake_count, ".*boom")
+
+    def test_video_plans_verify_source_then_output(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "Movie.mkv")
+            source.write_bytes(b"original")
+            plan = make_plan(source)
+
+            self.run_execute(plan)
+
+            self.assertEqual(self.count_packets.call_count, 2)
+            first, second = self.count_packets.call_args_list
+            self.assertEqual(first.args[0], source)
+            self.assertTrue(second.args[0].parent.name.startswith(".media-tool-"))
+            for call in (first, second):
+                self.assertEqual(call.kwargs["probe_size"], "1G")
+                self.assertEqual(call.kwargs["analyze_duration"], "1G")
+                self.assertEqual(call.kwargs["timeout"], 3600)
+
+    def test_image_plans_skip_packet_verification(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "poster.jpg")
+            source.write_bytes(b"original")
+            plan = make_plan(source, kind="image", output_format="image")
+
+            with patch(
+                "media_tool.metadata._image_executable",
+                return_value="/bin/magick",
+            ):
+                self.run_execute(plan)
+
+            self.count_packets.assert_not_called()
+            self.assertEqual(source.read_bytes(), b"stripped")
 
     def test_debug_preserves_failed_temporary_output(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

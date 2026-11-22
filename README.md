@@ -295,6 +295,10 @@ run backup unless `-k` is supplied. Retained backups are named
 working. Their backup options retain those files after success. If replacement
 fails after an original has been moved aside, the backup is kept for recovery.
 
+After each remux, the packet counts of the output's video and audio streams are
+compared with the original's. If they differ, the original is kept and the
+command reports an error.
+
 Add `--debug` to a command to write a `debug_YYYYMMDD-HHMMSS` directory with a
 log and preserved failed outputs. The directory is created near the input or
 target.

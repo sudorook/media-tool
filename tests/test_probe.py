@@ -18,7 +18,13 @@ from media_tool import (
     format_version_label,
     probe_media,
 )
-from media_tool.probe import _PROBE_ENTRIES, _PROBE_TIMEOUT_SECONDS
+from media_tool.probe import (
+    _PROBE_ENTRIES,
+    _PROBE_TIMEOUT_SECONDS,
+    StreamPacketCount,
+    copied_stream_mismatch,
+    count_stream_packets,
+)
 from tests.support import make_stream
 
 
@@ -628,3 +634,281 @@ class VersionLabelTests(unittest.TestCase):
             format_version_label(
                 MediaInfo(streams=(make_stream(0, "video", width=1920),))
             )
+
+
+def packets(
+    index: int,
+    codec_type: str,
+    codec_name: str | None,
+    count: int,
+) -> StreamPacketCount:
+    return StreamPacketCount(index, codec_type, codec_name, count)
+
+
+class CountStreamPacketsTests(unittest.TestCase):
+    def run_count(
+        self,
+        payload: object,
+        *,
+        returncode: int = 0,
+        stderr: str = "",
+        probe_size: str | int | None = None,
+        analyze_duration: str | int | None = None,
+    ) -> tuple[StreamPacketCount, ...]:
+        completed = subprocess.CompletedProcess(
+            args=[],
+            returncode=returncode,
+            stdout=payload if isinstance(payload, str) else json.dumps(payload),
+            stderr=stderr,
+        )
+        with patch(
+            "media_tool.probe.subprocess.run",
+            return_value=completed,
+        ) as run:
+            counts = count_stream_packets(
+                Path("Movie.2020.mkv"),
+                probe_size=probe_size,
+                analyze_duration=analyze_duration,
+                timeout=99,
+            )
+        self.command = run.call_args.args[0]
+        self.kwargs = run.call_args.kwargs
+        return counts
+
+    def test_builds_argument_list(self) -> None:
+        self.run_count({"streams": []})
+
+        self.assertEqual(
+            self.command,
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-count_packets",
+                "-show_entries",
+                "stream=index,codec_type,codec_name,nb_read_packets",
+                "-of",
+                "json",
+                str(Path("Movie.2020.mkv").resolve()),
+            ],
+        )
+        self.assertEqual(self.kwargs["timeout"], 99)
+        self.assertEqual(self.kwargs["encoding"], "utf-8")
+        self.assertEqual(self.kwargs["errors"], "replace")
+        self.assertNotIn("shell", self.kwargs)
+
+    def test_passes_probe_size_and_analyze_duration(self) -> None:
+        self.run_count(
+            {"streams": []},
+            probe_size="1G",
+            analyze_duration=2000,
+        )
+
+        self.assertEqual(
+            self.command[:5],
+            ["ffprobe", "-probesize", "1G", "-analyzeduration", "2000"],
+        )
+        self.assertEqual(self.command[5:8], ["-v", "error", "-count_packets"])
+
+    def test_accepts_string_and_integer_counts(self) -> None:
+        counts = self.run_count(
+            {
+                "streams": [
+                    {
+                        "index": 0,
+                        "codec_type": "video",
+                        "codec_name": "h264",
+                        "nb_read_packets": "75",
+                    },
+                    {
+                        "index": 1,
+                        "codec_type": "audio",
+                        "codec_name": "aac",
+                        "nb_read_packets": 131,
+                    },
+                ]
+            }
+        )
+
+        self.assertEqual(
+            counts,
+            (
+                StreamPacketCount(0, "video", "h264", 75),
+                StreamPacketCount(1, "audio", "aac", 131),
+            ),
+        )
+
+    def test_streams_without_packets_count_as_zero(self) -> None:
+        counts = self.run_count(
+            {
+                "streams": [
+                    {"index": 2, "codec_type": "attachment"},
+                    {"index": 3, "codec_type": "data", "codec_name": "bin_data"},
+                ]
+            }
+        )
+
+        self.assertEqual(
+            counts,
+            (
+                StreamPacketCount(2, "attachment", None, 0),
+                StreamPacketCount(3, "data", "bin_data", 0),
+            ),
+        )
+
+    def test_rejects_missing_video_or_audio_count(self) -> None:
+        for codec_type in ("video", "audio"):
+            with self.subTest(codec_type=codec_type):
+                with self.assertRaisesRegex(
+                    MediaProbeError,
+                    "invalid packet count: None",
+                ):
+                    self.run_count(
+                        {"streams": [{"index": 0, "codec_type": codec_type}]}
+                    )
+
+    def test_rejects_invalid_counts(self) -> None:
+        for value in ("many", "-1", "", -1, 1.5, True, [], "١٢"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(
+                    MediaProbeError,
+                    "invalid packet count",
+                ):
+                    self.run_count(
+                        {
+                            "streams": [
+                                {
+                                    "index": 0,
+                                    "codec_type": "attachment",
+                                    "nb_read_packets": value,
+                                }
+                            ]
+                        }
+                    )
+
+    def test_rejects_malformed_payloads(self) -> None:
+        with self.assertRaisesRegex(MediaProbeError, "not an object"):
+            self.run_count([])
+        with self.assertRaisesRegex(MediaProbeError, "no stream list"):
+            self.run_count({"streams": {}})
+        with self.assertRaisesRegex(MediaProbeError, "stream 0 is not an object"):
+            self.run_count({"streams": [[]]})
+        with self.assertRaisesRegex(MediaProbeError, "missing index or codec_type"):
+            self.run_count({"streams": [{"index": 0}]})
+        with self.assertRaisesRegex(MediaProbeError, "invalid 'index'"):
+            self.run_count(
+                {"streams": [{"index": "0", "codec_type": "video"}]}
+            )
+
+    def test_reports_nonzero_exit(self) -> None:
+        with self.assertRaisesRegex(MediaProbeError, "ffprobe failed.*boom"):
+            self.run_count("", returncode=1, stderr="boom\n")
+        with self.assertRaisesRegex(MediaProbeError, "unknown FFprobe error"):
+            self.run_count("", returncode=1)
+
+    def test_reports_invalid_json(self) -> None:
+        with self.assertRaisesRegex(MediaProbeError, "invalid JSON"):
+            self.run_count("not json")
+
+    def test_reports_timeout(self) -> None:
+        with patch(
+            "media_tool.probe.subprocess.run",
+            side_effect=subprocess.TimeoutExpired("ffprobe", 99),
+        ):
+            with self.assertRaisesRegex(MediaProbeError, "timed out"):
+                count_stream_packets(Path("Movie.mkv"), timeout=99)
+
+    def test_reports_missing_executable_and_os_errors(self) -> None:
+        with patch(
+            "media_tool.probe.subprocess.run",
+            side_effect=FileNotFoundError(),
+        ):
+            with self.assertRaisesRegex(MediaProbeError, "not found"):
+                count_stream_packets(Path("Movie.mkv"), timeout=99)
+        with patch(
+            "media_tool.probe.subprocess.run",
+            side_effect=PermissionError("denied"),
+        ):
+            with self.assertRaisesRegex(MediaProbeError, "cannot execute"):
+                count_stream_packets(Path("Movie.mkv"), timeout=99)
+
+    def test_reports_unresolvable_path(self) -> None:
+        with patch.object(Path, "resolve", side_effect=RuntimeError("loop")):
+            with self.assertRaisesRegex(MediaProbeError, "cannot resolve"):
+                count_stream_packets(Path("Movie.mkv"), timeout=99)
+
+
+class CopiedStreamMismatchTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.source = (
+            packets(0, "video", "h264", 25),
+            packets(1, "audio", "aac", 40),
+        )
+
+    def test_identical_streams_match(self) -> None:
+        self.assertIsNone(copied_stream_mismatch(self.source, self.source))
+
+    def test_reports_video_packet_drop(self) -> None:
+        output = (
+            packets(0, "video", "h264", 13),
+            packets(1, "audio", "aac", 40),
+        )
+
+        message = copied_stream_mismatch(self.source, output)
+
+        self.assertIsNotNone(message)
+        assert message is not None
+        self.assertIn("video stream 0", message)
+        self.assertIn("25", message)
+        self.assertIn("13", message)
+
+    def test_reports_audio_packet_difference_by_position(self) -> None:
+        output = (
+            packets(0, "video", "h264", 25),
+            packets(1, "audio", "aac", 39),
+        )
+
+        message = copied_stream_mismatch(self.source, output)
+
+        assert message is not None
+        self.assertIn("audio stream 1", message)
+        self.assertIn("40", message)
+        self.assertIn("39", message)
+
+    def test_reports_missing_audio_stream(self) -> None:
+        message = copied_stream_mismatch(
+            self.source,
+            (packets(0, "video", "h264", 25),),
+        )
+
+        assert message is not None
+        self.assertIn("2 video/audio stream(s)", message)
+        self.assertIn("output has 1", message)
+
+    def test_reports_codec_name_change(self) -> None:
+        output = (
+            packets(0, "video", "hevc", 25),
+            packets(1, "audio", "aac", 40),
+        )
+
+        message = copied_stream_mismatch(self.source, output)
+
+        assert message is not None
+        self.assertIn("h264", message)
+        self.assertIn("hevc", message)
+
+    def test_ignores_subtitle_data_and_attachment_differences(self) -> None:
+        source = (
+            *self.source,
+            packets(2, "subtitle", "subrip", 10),
+            packets(3, "data", "bin_data", 0),
+            packets(4, "attachment", None, 0),
+        )
+        output = (
+            packets(0, "video", "h264", 25),
+            packets(1, "audio", "aac", 40),
+            packets(2, "subtitle", "ass", 3),
+            packets(3, "subtitle", "subrip", 99),
+        )
+
+        self.assertIsNone(copied_stream_mismatch(source, output))

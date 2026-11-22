@@ -66,6 +66,9 @@ else:
         {{"index": 0, "codec_type": "subtitle", "codec_name": codec,
           "disposition": {{"default": 0, "attached_pic": 0}}}},
     ]
+if "-count_packets" in sys.argv:
+    for stream in streams:
+        stream["nb_read_packets"] = "10"
 print(json.dumps({{"streams": streams}}))
 """,
             encoding="utf-8",
