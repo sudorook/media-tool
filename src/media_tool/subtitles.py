@@ -283,6 +283,8 @@ class EmbedPlan:
     existing_subtitle_codecs: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
+    primary_video_codec: str | None = None
+    primary_video_output_index: int = 0
 
 
 @dataclass(frozen=True)
@@ -921,6 +923,18 @@ def build_embed_plan(
     )
     errors.extend(default_errors)
 
+    primary_video_codec: str | None = None
+    primary_video_output_index = 0
+    video_position = 0
+    for stream in video_info.streams:
+        if stream.codec_type.casefold() != "video":
+            continue
+        if not stream.disposition.attached_pic:
+            primary_video_codec = stream.codec_name
+            primary_video_output_index = video_position
+            break
+        video_position += 1
+
     return EmbedPlan(
         video=video_path,
         output=output,
@@ -935,6 +949,8 @@ def build_embed_plan(
         ),
         warnings=tuple(warnings),
         errors=tuple(errors),
+        primary_video_codec=primary_video_codec,
+        primary_video_output_index=primary_video_output_index,
     )
 
 
@@ -1037,18 +1053,15 @@ def build_ffmpeg_command(
 
     command.extend(["-map_chapters", "0", "-map_metadata", "0"])
     if plan.options.force:
-        command.extend(
-            [
-                "-map",
-                "0",
-                "-map",
-                "-0:s?",
-                "-bsf:v:0",
-                "filter_units=remove_types=6|39",
-                "-c:t",
-                "copy",
-            ]
-        )
+        command.extend(["-map", "0", "-map", "-0:s?"])
+        if (plan.primary_video_codec or "").casefold() == "h264":
+            command.extend(
+                [
+                    f"-bsf:v:{plan.primary_video_output_index}",
+                    "filter_units=remove_types=6",
+                ]
+            )
+        command.extend(["-c:t", "copy"])
     else:
         command.extend(["-map", "0", "-c:t", "copy"])
 

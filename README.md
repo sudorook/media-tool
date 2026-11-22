@@ -114,7 +114,9 @@ remaining options are:
 - `-c`, `--container {m4v,mkv,mp4}`: choose the container for the subtitle
   remux. The default is the video's current container, with the exceptions
   described under `subtitles` below.
-- `-f`, `--force`: replace all existing subtitle streams.
+- `-f`, `--force`: replace all existing subtitle streams. For H.264 video this
+  also removes SEI units, such as encoder settings. Other video codecs are
+  copied unchanged.
 - `-n`, `--nodefault`: do not mark any subtitle stream as default.
 - `-l`, `--language LANGUAGE`: default language for untagged subtitles. The
   default is `eng`.
@@ -171,7 +173,9 @@ Use `--backup` to retain the original video and subtitle files after success.
   container, except that AVI video is written as MKV and image subtitles such as
   PGS or VobSub force MKV output.
 - `-f`, `--force`: replace all existing subtitle streams. If no external
-  subtitles are found, this removes the current subtitle tracks.
+  subtitles are found, this removes the current subtitle tracks. For H.264
+  video this also removes SEI units, such as encoder settings. Other video
+  codecs are copied unchanged.
 - `-n`, `--nodefault`: do not mark any subtitle stream as default.
 - `-l`, `--language`: default language for untagged subtitles. The default is
   `eng`.

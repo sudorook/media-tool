@@ -124,6 +124,8 @@ def make_plan(
     existing: int = 0,
     existing_codecs: tuple[str, ...] | None = None,
     default_index: int | None = None,
+    primary_video_codec: str | None = None,
+    primary_video_output_index: int = 0,
 ) -> EmbedPlan:
     video = output or root / "Movie.mkv"
     return EmbedPlan(
@@ -144,6 +146,8 @@ def make_plan(
             if existing_codecs is not None
             else ("subrip",) * existing
         ),
+        primary_video_codec=primary_video_codec,
+        primary_video_output_index=primary_video_output_index,
     )
 
 
@@ -474,6 +478,54 @@ class PlanningTests(unittest.TestCase):
             self.assertFalse(plan.errors)
             self.assertEqual(plan.sources, ())
             self.assertEqual(plan.output, video)
+
+    def test_records_primary_video_codec_and_output_index(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie.mkv"
+            video.write_bytes(b"")
+            cover_first = MediaInfo(
+                streams=(
+                    make_stream(
+                        0,
+                        "video",
+                        codec_name="mjpeg",
+                        attached_pic=True,
+                    ),
+                    make_stream(1, "video", codec_name="h264", default=True),
+                    make_stream(2, "audio", codec_name="aac", default=True),
+                )
+            )
+            video_first = MediaInfo(
+                streams=(
+                    make_stream(0, "video", codec_name="hevc", default=True),
+                    make_stream(1, "audio", codec_name="aac", default=True),
+                    make_stream(
+                        2,
+                        "video",
+                        codec_name="png",
+                        attached_pic=True,
+                    ),
+                )
+            )
+
+            with patch(
+                "media_tool.subtitles.probe_media",
+                return_value=cover_first,
+            ):
+                first = build_embed_plan(video, EmbedOptions(force=True))
+            with patch(
+                "media_tool.subtitles.probe_media",
+                return_value=video_first,
+            ):
+                second = build_embed_plan(video, EmbedOptions(force=True))
+
+            self.assertFalse(first.errors)
+            self.assertEqual(first.primary_video_codec, "h264")
+            self.assertEqual(first.primary_video_output_index, 1)
+            self.assertFalse(second.errors)
+            self.assertEqual(second.primary_video_codec, "hevc")
+            self.assertEqual(second.primary_video_output_index, 0)
 
     def test_invalid_output_container_fails_before_noop_return(self) -> None:
         for container in ("avi", "webm"):
@@ -921,7 +973,12 @@ class CommandTests(unittest.TestCase):
 
             self.assertIn("0", command)
             self.assertIn("-0:s?", command)
-            self.assertIn("filter_units=remove_types=6|39", command)
+            self.assertFalse(
+                any(value.startswith("-bsf") for value in command)
+            )
+            self.assertFalse(
+                any("filter_units" in value for value in command)
+            )
             self.assertIn("-c:t", command)
             self.assertFalse(any(value.startswith("-c:s:") for value in command))
             self.assertNotIn(("-map", "0:v"), zip(command, command[1:]))
@@ -930,6 +987,66 @@ class CommandTests(unittest.TestCase):
             self.assertIn(("-map", "0"), zip(command, command[1:]))
             self.assertIn(("-map_chapters", "0"), zip(command, command[1:]))
             self.assertIn(("-map_metadata", "0"), zip(command, command[1:]))
+
+    def force_command(
+        self,
+        codec: str | None,
+        *,
+        force: bool = True,
+        output_index: int = 0,
+    ) -> list[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            plan = make_plan(
+                Path(directory),
+                (),
+                force=force,
+                existing=1,
+                primary_video_codec=codec,
+                primary_video_output_index=output_index,
+            )
+            return build_ffmpeg_command(plan)
+
+    def test_force_strips_sei_only_from_h264(self) -> None:
+        command = self.force_command("h264")
+
+        self.assertIn(("-bsf:v:0", "filter_units=remove_types=6"), option_pairs(command))
+        self.assertEqual(
+            [value for value in command if value.startswith("-bsf")],
+            ["-bsf:v:0"],
+        )
+        self.assertNotIn("filter_units=remove_types=6|39", command)
+
+    def test_force_codec_match_ignores_case(self) -> None:
+        command = self.force_command("H264")
+
+        self.assertIn(("-bsf:v:0", "filter_units=remove_types=6"), option_pairs(command))
+
+    def test_force_leaves_other_video_codecs_unfiltered(self) -> None:
+        for codec in ("hevc", "av1", "mpeg4", "vp9", "", None):
+            with self.subTest(codec=codec):
+                command = self.force_command(codec)
+
+                self.assertFalse(
+                    any(value.startswith("-bsf") for value in command)
+                )
+                self.assertFalse(
+                    any("filter_units" in value for value in command)
+                )
+                self.assertIn(("-map", "0"), option_pairs(command))
+                self.assertIn(("-map", "-0:s?"), option_pairs(command))
+                self.assertIn(("-c:t", "copy"), option_pairs(command))
+
+    def test_force_targets_primary_video_output_index(self) -> None:
+        command = self.force_command("h264", output_index=1)
+
+        self.assertIn(("-bsf:v:1", "filter_units=remove_types=6"), option_pairs(command))
+        self.assertNotIn("-bsf:v:0", command)
+
+    def test_non_force_h264_has_no_bitstream_filter(self) -> None:
+        command = self.force_command("h264", force=False)
+
+        self.assertFalse(any(value.startswith("-bsf") for value in command))
+        self.assertFalse(any("filter_units" in value for value in command))
 
     def test_default_replaces_existing_default(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

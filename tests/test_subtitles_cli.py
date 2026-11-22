@@ -279,7 +279,8 @@ output.write_bytes(b"remuxed media")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(video.read_bytes(), b"remuxed media")
             command = json.loads(log.read_text(encoding="utf-8"))
-            self.assertIn("filter_units=remove_types=6|39", command)
+            self.assertIn("filter_units=remove_types=6", command)
+            self.assertNotIn("filter_units=remove_types=6|39", command)
             self.assertEqual(len(tuple(root.glob("backup_*"))), 1)
 
     def test_ffmpeg_failure_preserves_everything(self) -> None:

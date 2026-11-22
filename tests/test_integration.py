@@ -559,5 +559,119 @@ class RealRemuxIntegrationTests(unittest.TestCase):
         self.assertFalse(subtitle.exists())
 
 
+class RealForceEmbedIntegrationTests(unittest.TestCase):
+    """Forced subtitle replacement must keep every copied video packet."""
+
+    def setUp(self) -> None:
+        if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+            self.skipTest("ffmpeg and ffprobe are required")
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def make_fixture(self, name: str, video_encoder: str) -> Path:
+        path = self.root / name
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x48:r=10:d=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-c:v",
+                video_encoder,
+                "-c:a",
+                "aac",
+                "-shortest",
+                str(path),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return path
+
+    @staticmethod
+    def packet_counts(path: Path) -> dict[str, int]:
+        result = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-count_packets",
+                "-show_entries",
+                "stream=codec_type,nb_read_packets",
+                "-of",
+                "json",
+                str(path),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return {
+            stream["codec_type"]: int(stream["nb_read_packets"])
+            for stream in json.loads(result.stdout)["streams"]
+        }
+
+    def force_embed(self, video: Path) -> None:
+        plan = build_embed_plan(
+            video,
+            EmbedOptions(force=True, keep_backup=False),
+        )
+        self.assertFalse(plan.errors)
+        self.assertIsNotNone(execute_embed_plan(plan))
+        decoded = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", str(video), "-f", "null", "-"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(decoded.returncode, 0, decoded.stderr)
+        self.assertEqual(decoded.stderr.strip(), "")
+        self.assertFalse(tuple(self.root.glob("backup_*")))
+        self.assertEqual(list(self.root.glob(".media-tool-*")), [])
+
+    def test_force_keeps_mpeg4_video_unfiltered(self) -> None:
+        video = self.make_fixture("Movie.mkv", "mpeg4")
+        before = self.packet_counts(video)
+
+        self.force_embed(video)
+
+        after = self.packet_counts(video)
+        self.assertGreater(before["video"], 0)
+        self.assertEqual(after["video"], before["video"])
+        self.assertEqual(after["audio"], before["audio"])
+
+    def test_force_strips_h264_sei_and_keeps_packets(self) -> None:
+        encoders = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-encoders"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        if "libx264" not in encoders:
+            self.skipTest("ffmpeg was built without libx264")
+        video = self.make_fixture("Movie.mkv", "libx264")
+        before = self.packet_counts(video)
+        # x264 writes its encoder settings into an SEI unit.
+        self.assertIn(b"x264 - core", video.read_bytes())
+
+        self.force_embed(video)
+
+        after = self.packet_counts(video)
+        self.assertNotIn(b"x264 - core", video.read_bytes())
+        self.assertGreater(before["video"], 0)
+        self.assertEqual(after["video"], before["video"])
+        self.assertEqual(after["audio"], before["audio"])
+
+
 if __name__ == "__main__":
     unittest.main()
