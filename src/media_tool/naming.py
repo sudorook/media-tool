@@ -167,6 +167,7 @@ _EDITION_TAGS = frozenset(
         "criterion",
         "d77",
         "directorscut",
+        "dc",
         "extended",
         "extendedcut",
         "japanese",
