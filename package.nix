@@ -55,7 +55,10 @@ python3Packages.buildPythonApplication {
   ];
 
   makeWrapperArgs = [
-    "--prefix PATH : ${lib.makeBinPath [ffmpeg-headless imagemagick]}"
+    "--prefix"
+    "PATH"
+    ":"
+    "${lib.makeBinPath [ffmpeg-headless imagemagick]}"
   ];
 
   checkPhase = ''
