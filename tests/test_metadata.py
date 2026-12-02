@@ -41,7 +41,7 @@ from media_tool.probe import (
     StreamInfo,
     StreamPacketCount,
 )
-from tests.support import make_stream
+from tests.support import make_stream, temp_output
 
 
 def option_value(command: list[str], option: str) -> str:
@@ -336,7 +336,10 @@ class CommandTests(unittest.TestCase):
         )
         plan = make_plan(source, streams=streams)
 
-        command = build_strip_ffmpeg_command(plan)
+        command = build_strip_ffmpeg_command(
+            plan,
+            output=temp_output(plan.source),
+        )
 
         self.assertEqual(
             [
@@ -367,7 +370,10 @@ class CommandTests(unittest.TestCase):
             ),
         )
 
-        command = build_strip_ffmpeg_command(plan)
+        command = build_strip_ffmpeg_command(
+            plan,
+            output=temp_output(plan.source),
+        )
 
         pairs = option_pairs(command)
         self.assertIn(("-metadata:c:0", "title=Chapter One"), pairs)
@@ -381,7 +387,10 @@ class CommandTests(unittest.TestCase):
         )
         plan = make_plan(source, output_format="mp4", streams=streams)
 
-        command = build_strip_ffmpeg_command(plan)
+        command = build_strip_ffmpeg_command(
+            plan,
+            output=temp_output(plan.source),
+        )
 
         self.assertFalse(
             any(value.startswith("-metadata:s:t:") for value in command)
@@ -406,26 +415,47 @@ class CommandTests(unittest.TestCase):
         )
         plan = make_plan(source, streams=streams)
 
-        command = build_strip_ffmpeg_command(plan)
+        command = build_strip_ffmpeg_command(
+            plan,
+            output=temp_output(plan.source),
+        )
 
         pairs = option_pairs(command)
         self.assertIn(("-metadata:s:v:0", "title=Main Feature"), pairs)
         self.assertNotIn(("-metadata:s:v:1", "title=Poster"), pairs)
         self.assertIn("-map_metadata:s:v:1", command)
 
-    def test_uses_source_as_default_destination(self) -> None:
+    def test_writes_to_the_requested_destination(self) -> None:
+        source = Path("/media/Movie.2020.mp4")
+        plan = make_plan(source, output_format="mp4")
+        output = temp_output(source)
+
+        command = build_strip_ffmpeg_command(plan, output=output)
+
+        self.assertEqual(command[-2:], ["-y", f"file:{output}"])
+        self.assertEqual(option_value(command, "-f"), "mp4")
+
+    def test_rejects_an_output_equal_to_the_source(self) -> None:
+        """The command must never read and write one path.
+
+        ``output`` used to default to ``plan.source``, which combined
+        with the unconditional ``-y`` produced a command that truncated
+        the file it was reading.
+        """
+
         source = Path("/media/Movie.2020.mp4")
         plan = make_plan(source, output_format="mp4")
 
-        command = build_strip_ffmpeg_command(plan)
-
-        self.assertEqual(command[-2:], ["-y", "file:/media/Movie.2020.mp4"])
-        self.assertEqual(option_value(command, "-f"), "mp4")
+        with self.assertRaisesRegex(ValueError, "must differ"):
+            build_strip_ffmpeg_command(plan, output=source)
 
     def test_rejects_wrong_kind_for_command_builders(self) -> None:
         source = Path("/media/file")
         with self.assertRaisesRegex(ValueError, "non-video"):
-            build_strip_ffmpeg_command(make_plan(source, kind="image"))
+            build_strip_ffmpeg_command(
+                make_plan(source, kind="image"),
+                output=temp_output(source),
+            )
         with self.assertRaisesRegex(ValueError, "non-image"):
             build_image_strip_command(
                 make_plan(source),

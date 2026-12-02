@@ -42,6 +42,7 @@ from tests.support import (
     FakeLookupService as _FakeLookupService,
     cli_io,
     embed_result,
+    temp_output,
 )
 
 _DEFAULT = object()
@@ -704,7 +705,7 @@ class MoviePrepareTests(PrepareHarness):
                 **_kwargs: object,
             ) -> EmbedResult:
                 plans.append(plan)
-                commands.append(build_ffmpeg_command(plan))
+                commands.append(build_ffmpeg_command(plan, output=temp_output(plan.output)))
                 return embed_result(plan)
 
             with patch(

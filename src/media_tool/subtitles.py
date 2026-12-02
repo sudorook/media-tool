@@ -1023,13 +1023,22 @@ def build_ffmpeg_command(
     plan: EmbedPlan,
     sources: Sequence[PreparedSubtitleSource] | None = None,
     *,
-    output: Path | None = None,
+    output: Path,
 ) -> list[str]:
-    """Build a shell-free FFmpeg argument list for a validated plan."""
+    """Build a shell-free FFmpeg argument list for a validated plan.
+
+    ``output`` is required. It previously defaulted to ``plan.output``,
+    which equals ``plan.video`` whenever the container is unchanged, so
+    the command read and wrote the same path under ``-y`` -- FFmpeg
+    truncates the input in that case. Callers remux to a temporary file
+    and install it afterwards.
+    """
 
     if plan.errors:
         raise ValueError("cannot build a command for a plan with errors")
-    destination = output or plan.output
+    if output == plan.video:
+        raise ValueError("remux output must differ from the input video")
+    destination = output
     prepared = tuple(sources if sources is not None else ())
     if not prepared:
         prepared = tuple(

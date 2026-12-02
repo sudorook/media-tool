@@ -36,7 +36,7 @@ from media_tool.subtitles import (
     _temporary_output_path,
     _unique_backup_directory,
 )
-from tests.support import make_stream
+from tests.support import make_stream, temp_output
 
 
 def option_value(command: list[str], option: str) -> str:
@@ -574,7 +574,10 @@ class PlanningTests(unittest.TestCase):
             self.assertFalse(plan.errors)
             self.assertEqual(plan.output.suffix, ".mp4")
             self.assertEqual(plan.sources[0].codec_name, "subrip")
-            command = build_ffmpeg_command(plan)
+            command = build_ffmpeg_command(
+                plan,
+                output=temp_output(plan.output),
+            )
             self.assertIn("-c:s:0", command)
             self.assertEqual(option_value(command, "-c:s:0"), "mov_text")
 
@@ -599,7 +602,10 @@ class PlanningTests(unittest.TestCase):
             self.assertFalse(plan.errors)
             self.assertEqual(plan.output.suffix, ".mkv")
             self.assertEqual(plan.existing_subtitle_codecs, ("mov_text",))
-            command = build_ffmpeg_command(plan)
+            command = build_ffmpeg_command(
+                plan,
+                output=temp_output(plan.output),
+            )
             self.assertEqual(option_value(command, "-c:s:0"), "subrip")
             self.assertEqual(option_value(command, "-c:s:1"), "copy")
 
@@ -664,7 +670,10 @@ class PlanningTests(unittest.TestCase):
                 languages,
             )
             self.assertEqual(plan.default_source_index, 0)
-            command = build_ffmpeg_command(plan)
+            command = build_ffmpeg_command(
+                plan,
+                output=temp_output(plan.output),
+            )
             for index, (code, title) in enumerate(
                 zip(expected_codes, expected_titles)
             ):
@@ -699,7 +708,10 @@ class PlanningTests(unittest.TestCase):
             self.assertFalse(plan.errors)
             self.assertEqual(plan.warnings, ())
             self.assertIsNone(plan.default_source_index)
-            command = build_ffmpeg_command(plan)
+            command = build_ffmpeg_command(
+                plan,
+                output=temp_output(plan.output),
+            )
             self.assertNotIn("+default", command)
 
     def test_vobsub_unknown_stream_uses_default_language_only_for_it(
@@ -727,7 +739,10 @@ class PlanningTests(unittest.TestCase):
             self.assertTrue(
                 any("could not determine language" in item for item in plan.warnings)
             )
-            command = build_ffmpeg_command(plan)
+            command = build_ffmpeg_command(
+                plan,
+                output=temp_output(plan.output),
+            )
             self.assertEqual(
                 option_value(command, "-metadata:s:s:0"),
                 "language=dan",
@@ -760,7 +775,10 @@ class PlanningTests(unittest.TestCase):
             self.assertEqual(plan.output.suffix, ".mkv")
             self.assertTrue(plan.sources[0].is_image)
             self.assertEqual(plan.existing_subtitle_codecs, ("mov_text",))
-            command = build_ffmpeg_command(plan)
+            command = build_ffmpeg_command(
+                plan,
+                output=temp_output(plan.output),
+            )
             self.assertEqual(option_value(command, "-c:s:0"), "subrip")
             self.assertEqual(option_value(command, "-c:s:1"), "copy")
             self.assertEqual(option_value(command, "-c:s:2"), "copy")
@@ -807,7 +825,10 @@ class PlanningTests(unittest.TestCase):
                 plan = build_embed_plan(video)
 
             self.assertEqual(plan.output.name, "Movie.mkv")
-            command = build_ffmpeg_command(plan)
+            command = build_ffmpeg_command(
+                plan,
+                output=temp_output(plan.output),
+            )
             self.assertIn("-fflags", command)
             self.assertEqual(option_value(command, "-fflags"), "+genpts")
 
@@ -889,7 +910,9 @@ class CommandTests(unittest.TestCase):
                 default_index=0,
             )
 
-            command = build_ffmpeg_command(plan)
+            output = temp_output(plan.output)
+
+            command = build_ffmpeg_command(plan, output=output)
 
             self.assertEqual(
                 command,
@@ -928,9 +951,35 @@ class CommandTests(unittest.TestCase):
                     "-f",
                     "matroska",
                     "-y",
-                    f"file:{video}",
+                    f"file:{output}",
                 ],
             )
+
+    def test_rejects_an_output_equal_to_the_input_video(self) -> None:
+        """The remux must never read and write one path.
+
+        ``output`` used to default to ``plan.output``, which equals
+        ``plan.video`` whenever the container is unchanged, so the
+        command truncated the video it was reading.
+        """
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "Movie (2020) - 1080p 2.0ch.mkv"
+            video.write_bytes(b"video")
+            subtitle = root / "Movie (2020) - 1080p 2.0ch.en.srt"
+            subtitle.write_bytes(b"subtitle")
+            source = make_source(subtitle)
+            plan = make_plan(
+                root,
+                (source,),
+                output=video,
+                existing=0,
+                default_index=0,
+            )
+
+            with self.assertRaisesRegex(ValueError, "must differ"):
+                build_ffmpeg_command(plan, output=video)
 
     def test_vobsub_pair_maps_from_idx_input(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -946,7 +995,10 @@ class CommandTests(unittest.TestCase):
             )
             plan = make_plan(root, (source,), existing=0)
 
-            command = build_ffmpeg_command(plan)
+            command = build_ffmpeg_command(
+                plan,
+                output=temp_output(plan.output),
+            )
 
             self.assertEqual(
                 input_arguments(command)[1:],
@@ -970,7 +1022,10 @@ class CommandTests(unittest.TestCase):
                 existing=2,
             )
 
-            command = build_ffmpeg_command(plan)
+            command = build_ffmpeg_command(
+                plan,
+                output=temp_output(plan.output),
+            )
 
             self.assertIn("0", command)
             self.assertIn("-0:s?", command)
@@ -1005,7 +1060,10 @@ class CommandTests(unittest.TestCase):
                 primary_video_codec=codec,
                 primary_video_output_index=output_index,
             )
-            return build_ffmpeg_command(plan)
+            return build_ffmpeg_command(
+                plan,
+                output=temp_output(plan.output),
+            )
 
     def test_force_strips_sei_only_from_h264(self) -> None:
         command = self.force_command("h264")
@@ -1060,7 +1118,10 @@ class CommandTests(unittest.TestCase):
                 default_index=0,
             )
 
-            command = build_ffmpeg_command(plan)
+            command = build_ffmpeg_command(
+                plan,
+                output=temp_output(plan.output),
+            )
 
             self.assertIn(
                 ("-disposition:s:0", "-default"),
@@ -1082,7 +1143,10 @@ class CommandTests(unittest.TestCase):
                 default_index=0,
             )
 
-            command = build_ffmpeg_command(plan)
+            command = build_ffmpeg_command(
+                plan,
+                output=temp_output(plan.output),
+            )
 
             self.assertIn("-default", command)
             self.assertNotIn("+default", command)
@@ -1096,7 +1160,10 @@ class CommandTests(unittest.TestCase):
             )
             plan = make_plan(root, (source,), default_index=None)
 
-            command = build_ffmpeg_command(plan)
+            command = build_ffmpeg_command(
+                plan,
+                output=temp_output(plan.output),
+            )
 
             self.assertIn("+forced+hearing_impaired", command)
             self.assertIn("handler_name=English SDH Forced", command)

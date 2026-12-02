@@ -301,13 +301,21 @@ def _attachment_filename(stream: StreamInfo) -> str:
 def build_strip_ffmpeg_command(
     plan: StripPlan,
     *,
-    output: Path | None = None,
+    output: Path,
 ) -> list[str]:
-    """Build a shell-free FFmpeg command for a validated strip plan."""
+    """Build a shell-free FFmpeg command for a validated strip plan.
+
+    ``output`` is required. It previously defaulted to ``plan.source``,
+    which produced a command reading and writing the same path under
+    ``-y`` -- FFmpeg truncates the input in that case. Callers write to a
+    temporary file and install it afterwards.
+    """
 
     if plan.kind != "video":
         raise ValueError("FFmpeg command requested for a non-video plan")
-    destination = output or plan.source
+    if output == plan.source:
+        raise ValueError("strip output must differ from the source")
+    destination = output
     command = ffmpeg_command_args(
         probe_size=_PROBE_SIZE,
         analyze_duration=_ANALYZE_DURATION,

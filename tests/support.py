@@ -93,6 +93,16 @@ class FakeLookupService:
         )
 
 
+def temp_output(target: Path) -> Path:
+    """Mirror the temporary destination the executors write to.
+
+    The command builders require an explicit output that differs from
+    their input, because FFmpeg truncates a file used as both.
+    """
+
+    return target.parent / ".media-tool-test" / target.name
+
+
 ISOLATED_CONFIG_HOME = "/nonexistent/media-tool-test-home"
 
 
@@ -160,4 +170,5 @@ __all__ = [
     "credential_env",
     "embed_result",
     "make_stream",
+    "temp_output",
 ]
