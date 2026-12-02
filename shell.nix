@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 sudorook <daemon@nullcodon.com>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 {pkgs ? import <nixpkgs> {}}: let
   # The runtime dependencies, importable by a bare `python` so the test
   # suite can run straight from the working tree.
