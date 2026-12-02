@@ -17,6 +17,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -111,7 +112,24 @@ class RealMediaBase(unittest.TestCase):
         self.assertEqual(leftovers, [], f"leftover temp dirs: {leftovers}")
 
 
-@unittest.skipIf(os.geteuid() == 0, "root bypasses permission checks")
+def cannot_deny_directory_writes() -> str | None:
+    """Return why this platform cannot make a directory unwritable.
+
+    ``os.geteuid`` is Unix-only, so it must not be called at import
+    time, and Windows ignores ``chmod`` for directory write access.
+    """
+
+    if sys.platform == "win32":
+        return "Windows chmod cannot deny directory writes"
+    if getattr(os, "geteuid", lambda: 1)() == 0:
+        return "root bypasses permission checks"
+    return None
+
+
+@unittest.skipIf(
+    cannot_deny_directory_writes() is not None,
+    cannot_deny_directory_writes() or "",
+)
 class UnwritableDirectoryTests(RealMediaBase):
     """A read-only parent must fail cleanly, not half-way."""
 
