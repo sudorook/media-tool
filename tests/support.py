@@ -11,10 +11,13 @@ import os
 from collections.abc import Iterator
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
+from typing import TypeVar
 
 from media_tool.naming import LanguageTag, TitleMetadata, resolve_language
 from media_tool.probe import StreamDisposition, StreamInfo
 from media_tool.subtitles import EmbedPlan, EmbedResult
+
+T = TypeVar("T")
 
 
 def make_stream(
@@ -91,6 +94,20 @@ class FakeLookupService:
             self.provider,
             self.identifier,
         )
+
+
+def present(value: T | None) -> T:
+    """Assert a value is not ``None`` and return it, narrowed.
+
+    ``assertIsNotNone`` does not narrow for a type checker, so a test
+    that then uses the value has to state the expectation twice. Wrapping
+    the access instead keeps it to one, and a ``None`` names itself
+    rather than surfacing as an attribute error.
+    """
+
+    if value is None:
+        raise AssertionError("expected a value, got None")
+    return value
 
 
 def language_tag(value: str) -> LanguageTag:
@@ -186,5 +203,6 @@ __all__ = [
     "embed_result",
     "language_tag",
     "make_stream",
+    "present",
     "temp_output",
 ]

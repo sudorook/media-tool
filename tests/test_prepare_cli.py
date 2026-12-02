@@ -14,7 +14,7 @@ import unittest
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Callable
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from media_tool import debugging
 from media_tool.lookup import LookupCancelled
@@ -44,6 +44,7 @@ from tests.support import (
     FakeLookupService as _FakeLookupService,
     cli_io,
     embed_result,
+    present,
     temp_output,
 )
 
@@ -68,6 +69,18 @@ class FakeLookupService(_FakeLookupService):
 
 
 class PrepareHarness(unittest.TestCase):
+    """Drive the prepare CLI with its stages and lookups stubbed.
+
+    Every one of these is bound by ``run_cli`` before the CLI is
+    invoked, so tests can assert on them afterwards.
+    """
+
+    strip: MagicMock
+    embed: MagicMock
+    labeler: MagicMock
+    create: MagicMock
+    confirm: MagicMock
+
     def temporary_directory(self) -> str:
         """Create a temp directory cleaned up when the test ends."""
 
@@ -105,31 +118,36 @@ class PrepareHarness(unittest.TestCase):
             raise AssertionError("actual_embed conflicts with embed")
         with cli_io(cwd or root) as (stdout, stderr):
             with ExitStack() as stack:
-                if actual_strip:
-                    self.strip = None
-                else:
-                    self.strip = stack.enter_context(
-                        patch(
-                            "media_tool.prepare_cli._strip",
-                            side_effect=strip or (lambda video, keep: True),
-                        )
+                # wraps= rather than leaving the attribute unset: the
+                # real stage runs, and the mock still records the calls,
+                # so a test can assert on them in either mode.
+                self.strip = stack.enter_context(
+                    patch(
+                        "media_tool.prepare_cli._strip",
+                        wraps=_strip,
                     )
-                if actual_embed:
-                    self.embed = None
-                else:
-                    embed_callable = embed or (
-                        lambda video, options: True
+                    if actual_strip
+                    else patch(
+                        "media_tool.prepare_cli._strip",
+                        side_effect=strip or (lambda video, keep: True),
                     )
-                    self.embed = stack.enter_context(
-                        patch(
-                            "media_tool.prepare_cli._embed_subtitles",
-                            side_effect=(
-                                lambda video, options, **kwargs: (
-                                    embed_callable(video, options)
-                                )
-                            ),
-                        )
+                )
+                embed_callable = embed or (lambda video, options: True)
+                self.embed = stack.enter_context(
+                    patch(
+                        "media_tool.prepare_cli._embed_subtitles",
+                        wraps=_embed_subtitles,
                     )
+                    if actual_embed
+                    else patch(
+                        "media_tool.prepare_cli._embed_subtitles",
+                        side_effect=(
+                            lambda video, options, **kwargs: (
+                                embed_callable(video, options)
+                            )
+                        ),
+                    )
+                )
                 self.labeler = stack.enter_context(
                     patch(
                         "media_tool.rename_workflow.movie_version_label",
@@ -996,7 +1014,7 @@ class SubtitleFlowTests(PrepareHarness):
             }
             for language, number in numbers.values():
                 name = f"{base}.{language}.{number}.srt"
-                self.assertEqual(parsed[name].language.code, language)
+                self.assertEqual(present(parsed[name].language).code, language)
                 self.assertEqual(parsed[name].flags[-1], number)
 
     def test_tvshow_generic_episode_directories_use_season_context(self) -> None:

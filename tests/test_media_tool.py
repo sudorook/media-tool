@@ -28,7 +28,7 @@ from media_tool import (
     resolve_language,
 )
 from media_tool.rename_workflow import portable_names_requested
-from tests.support import language_tag
+from tests.support import language_tag, present
 from media_tool.naming import (
     portable_name_component,
     _is_case_only_rename,
@@ -109,7 +109,7 @@ class FilenameNormalizationTests(unittest.TestCase):
             video,
             title_lookup=lambda title: queries.append(title) or title,
         )
-        self.assertEqual(normalized.name, "Example Movie (2001).mp4")
+        self.assertEqual(present(normalized).name, "Example Movie (2001).mp4")
         self.assertEqual(queries, ["Example Movie (2001)"])
 
         subtitles = {
@@ -126,7 +126,7 @@ class FilenameNormalizationTests(unittest.TestCase):
                         lambda title: queries.append(title) or title
                     ),
                 )
-                self.assertEqual(normalized.name, expected)
+                self.assertEqual(present(normalized).name, expected)
                 self.assertEqual(queries, ["Example Movie (2001)"])
 
     def test_upload_variants_preserve_release_year_and_languages(self) -> None:
@@ -184,7 +184,7 @@ class FilenameNormalizationTests(unittest.TestCase):
                         lambda title: queries.append(title) or title
                     ),
                 )
-                self.assertEqual(normalized.name, expected)
+                self.assertEqual(present(normalized).name, expected)
                 self.assertEqual(queries, [query])
 
     def test_bracketed_release_year_is_lookup_anchor(self) -> None:
@@ -212,7 +212,7 @@ class FilenameNormalizationTests(unittest.TestCase):
                 )
                 self.assertIsNotNone(normalized)
                 assert normalized is not None
-                self.assertEqual(normalized.name, expected)
+                self.assertEqual(present(normalized).name, expected)
                 self.assertEqual(queries, ["Example Cartoon (2026)"])
 
     def test_dashed_title_without_language_list_is_preserved(self) -> None:
@@ -508,7 +508,7 @@ class FilenameNormalizationTests(unittest.TestCase):
             episode_context=EpisodeContext(title="Example Documentary"),
         )
         assert normalized is not None
-        self.assertEqual(normalized.name, "Example Documentary S2026E09 Example Episode.mkv")
+        self.assertEqual(present(normalized).name, "Example Documentary S2026E09 Example Episode.mkv")
 
         titled = normalize_filename_details(
             "Example Documentary.S2026E09.Example Episode.mkv",

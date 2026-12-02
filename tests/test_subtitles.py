@@ -36,7 +36,7 @@ from media_tool.subtitles import (
     _unique_backup_directory,
 )
 from media_tool.staging import temporary_output_path
-from tests.support import language_tag, make_stream, temp_output
+from tests.support import language_tag, make_stream, present, temp_output
 
 
 def option_value(command: list[str], option: str) -> str:
@@ -204,7 +204,7 @@ class DiscoveryTests(unittest.TestCase):
                         [item.path for item in candidates],
                         [subtitle],
                     )
-                    self.assertEqual(candidates[0].language.code, "en")
+                    self.assertEqual(present(candidates[0].language).code, "en")
 
     def test_keeps_complete_regional_and_script_tags(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -229,8 +229,8 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(warnings, ())
             parsed = {
                 candidate.path.name: (
-                    candidate.language.code,
-                    candidate.language.alpha_3,
+                    present(candidate.language).code,
+                    present(candidate.language).alpha_3,
                 )
                 for candidate in candidates
             }
@@ -262,8 +262,8 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(warnings, ())
             parsed = {
                 candidate.path.name: (
-                    candidate.language.code,
-                    candidate.language.alpha_3,
+                    present(candidate.language).code,
+                    present(candidate.language).alpha_3,
                     candidate.flags,
                 )
                 for candidate in candidates
@@ -358,7 +358,7 @@ class DiscoveryTests(unittest.TestCase):
                 [
                     (
                         candidate.path.name,
-                        candidate.language.code,
+                        present(candidate.language).code,
                         candidate.flags,
                     )
                     for candidate in candidates
@@ -427,7 +427,7 @@ class DiscoveryTests(unittest.TestCase):
                 strict_directories=False,
             )
 
-            self.assertEqual(candidates[0].language.code, "en")
+            self.assertEqual(present(candidates[0].language).code, "en")
             self.assertIn("could not determine language", warnings[0])
 
     def test_case_insensitive_extensions_and_vobsub_pair(self) -> None:
