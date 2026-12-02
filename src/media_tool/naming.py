@@ -1108,164 +1108,197 @@ def _prepare_youtube_title(value: str) -> str:
     return base
 
 
-def cleanup_title(
+@dataclass(frozen=True)
+class _TitleAnchors:
+    """Where the structural landmarks sit in a tokenized title.
+
+    `year_format_index` is the token to re-render as `(YYYY)`, which is
+    unset when the title already carries a parenthetical year.
+    `anchor_end` is one past the last landmark: everything after it is
+    release metadata, and brackets beyond it are dropped.
+    """
+
+    year_format_index: int | None
+    first_year_index: int | None
+    episode_index: int | None
+    anchor_end: int
+
+
+def _first_index(
+    tokens: tuple[_Token, ...],
+    predicate: Callable[[_Token], bool],
+) -> int | None:
+    return next(
+        (index for index, token in enumerate(tokens) if predicate(token)),
+        None,
+    )
+
+
+def _locate_title_anchors(
     value: str,
+    tokens: tuple[_Token, ...],
     *,
-    is_tv: bool = False,
-    default_season: int | None = None,
-) -> str:
-    """Normalize release metadata while preserving legitimate title text."""
+    is_tv: bool,
+) -> _TitleAnchors:
+    """Find the year and episode landmarks in a tokenized title.
 
-    value = _prepare_youtube_title(value)
-    value = _strip_upload_title_descriptor(value)
-    tokens = _merge_decimal_episodes(_tokenize(value))
-    if not tokens:
-        return ""
+    A year can be written three ways -- `(2001)`, `2001`, `[2001]` --
+    and which one was used decides both where the title ends and whether
+    the year needs re-rendering into parentheses.
+    """
 
-    parenthetical_year_index = next(
-        (
-            index
-            for index, token in enumerate(tokens)
-            if _is_parenthetical(token)
-            and _is_year_text(_parenthetical_content(token))
-        ),
-        None,
+    parenthetical_year_index = _first_index(
+        tokens,
+        lambda token: _is_parenthetical(token)
+        and _is_year_text(_parenthetical_content(token)),
     )
-    plain_year_index = next(
-        (
-            index
-            for index, token in enumerate(tokens)
-            if not _is_parenthetical(token) and _is_year_text(token.text)
-        ),
-        None,
+    plain_year_index = _first_index(
+        tokens,
+        lambda token: not _is_parenthetical(token)
+        and _is_year_text(token.text),
     )
-    bracketed_year_index = next(
-        (
-            index
-            for index, token in enumerate(tokens)
-            if _is_bracket(token) and _is_year_text(token.text[1:-1])
-        ),
-        None,
+    bracketed_year_index = _first_index(
+        tokens,
+        lambda token: _is_bracket(token) and _is_year_text(token.text[1:-1]),
     )
-    upload_year_index = (
-        None if is_tv else _upload_year_index(value, tokens)
-    )
+
+    # An upload-dated title ("... 2019 06 21") names its year outside any
+    # bracket, so that reading wins over whatever the scans above found.
+    upload_year_index = None if is_tv else _upload_year_index(value, tokens)
     if upload_year_index is not None:
         parenthetical_year_index = None
         plain_year_index = upload_year_index
         bracketed_year_index = None
-    episode_index = next(
-        (
-            index
-            for index, token in enumerate(tokens)
-            if not _is_parenthetical(token)
-            and (
-                _parse_episode(token.text) is not None
-                or _is_decimal_episode(token.text)
-            )
+
+    episode_index = _first_index(
+        tokens,
+        lambda token: not _is_parenthetical(token)
+        and (
+            _parse_episode(token.text) is not None
+            or _is_decimal_episode(token.text)
         ),
-        None,
     )
 
-    year_format_index = (
-        plain_year_index if parenthetical_year_index is None else None
-    )
-    first_year_index = (
-        parenthetical_year_index
-        if parenthetical_year_index is not None
-        else plain_year_index
-    )
-    if parenthetical_year_index is None and (
-        plain_year_index is None
-        or (
-            bracketed_year_index is not None
-            and bracketed_year_index < plain_year_index
-        )
+    if parenthetical_year_index is not None:
+        # Already parenthesized, so nothing needs re-rendering.
+        year_format_index = None
+        first_year_index = parenthetical_year_index
+    elif plain_year_index is not None and not (
+        bracketed_year_index is not None
+        and bracketed_year_index < plain_year_index
     ):
+        year_format_index = plain_year_index
+        first_year_index = plain_year_index
+    else:
         year_format_index = bracketed_year_index
         first_year_index = bracketed_year_index
-    anchor_candidates = [
-        index + 1
-        for index in (first_year_index, episode_index)
-        if index is not None
-    ]
-    anchor_end = max(anchor_candidates, default=0)
 
-    kept = tokens[
-        : _release_cut(
-            tokens,
-            anchor_end,
-            preserve_edition_titles=is_tv and episode_index is not None,
-        )
-    ]
-    if not is_tv and first_year_index is not None:
-        language_end = _upload_language_run_end(
-            kept,
-            first_year_index + 1,
-        )
-        if language_end is not None:
-            kept = kept[: first_year_index + 1]
-    dropped = _drop_leading_release_groups(kept)
-    seasonless_episode_index: int | None = None
-    seasonless_season = 1
-    if is_tv and episode_index is None:
-        for candidate_index in range(len(kept) - 1, -1, -1):
-            if candidate_index in dropped:
-                continue
-            candidate = kept[candidate_index]
-            if _is_parenthetical(candidate):
-                content = _parenthetical_content(candidate)
-                if not (
-                    _is_year_text(content)
-                    or _is_numeric_title(content)
-                    or _is_structured_title_parenthetical(content)
-                ):
-                    continue
-            if (
-                not _is_bracket(candidate)
-                and not _is_parenthetical(candidate)
-                and _SHORT_NUMBER_RE.fullmatch(candidate.text) is not None
-                and any(
-                    index not in dropped
-                    for index in range(candidate_index)
-                )
+    anchor_end = max(
+        (
+            index + 1
+            for index in (first_year_index, episode_index)
+            if index is not None
+        ),
+        default=0,
+    )
+    return _TitleAnchors(
+        year_format_index=year_format_index,
+        first_year_index=first_year_index,
+        episode_index=episode_index,
+        anchor_end=anchor_end,
+    )
+
+
+def _find_seasonless_episode(
+    kept: tuple[_Token, ...],
+    dropped: set[int],
+    *,
+    default_season: int | None,
+) -> tuple[int | None, int]:
+    """Read a bare trailing number as an episode, for TV without `SxxEyy`.
+
+    Returns the token index to render as an episode and the season to
+    pair it with, or `(None, 1)` when the trailing number is more likely
+    part of the title. Mutates `dropped` to swallow a preceding `Part` or
+    `Episode` marker word.
+
+    Only the last surviving token is considered: a number anywhere else
+    reads as title text.
+    """
+
+    for candidate_index in range(len(kept) - 1, -1, -1):
+        if candidate_index in dropped:
+            continue
+        candidate = kept[candidate_index]
+        if _is_parenthetical(candidate):
+            content = _parenthetical_content(candidate)
+            if not (
+                _is_year_text(content)
+                or _is_numeric_title(content)
+                or _is_structured_title_parenthetical(content)
             ):
-                marker = (
-                    _token_key(kept[candidate_index - 1].text)
-                    if candidate_index > 0
-                    else ""
-                )
-                zero_padded = (
-                    len(candidate.text) > 1 and candidate.text.startswith("0")
-                )
-                if (
-                    not zero_padded
-                    and marker not in {"part", "episode", "ep"}
-                ):
-                    break
-                seasonless_episode_index = candidate_index
-                if marker in {"part", "episode", "ep"}:
-                    dropped.add(candidate_index - 1)
-                    if (
-                        marker in {"episode", "ep"}
-                        and default_season is not None
-                    ):
-                        seasonless_season = default_season
+                # A dropped parenthetical, so keep scanning past it.
+                continue
+        if (
+            _is_bracket(candidate)
+            or _is_parenthetical(candidate)
+            or _SHORT_NUMBER_RE.fullmatch(candidate.text) is None
+            # A leading number is the title, not an episode.
+            or not any(
+                index not in dropped for index in range(candidate_index)
+            )
+        ):
             break
-    rendered: list[tuple[int, str]] = []
 
+        marker = (
+            _token_key(kept[candidate_index - 1].text)
+            if candidate_index > 0
+            else ""
+        )
+        is_marked = marker in {"part", "episode", "ep"}
+        zero_padded = len(candidate.text) > 1 and candidate.text.startswith(
+            "0"
+        )
+        # A bare unpadded number ("Title 2") stays title text; "08" or an
+        # explicit "Episode 2" is an episode.
+        if not zero_padded and not is_marked:
+            break
+
+        season = 1
+        if is_marked:
+            dropped.add(candidate_index - 1)
+            if marker in {"episode", "ep"} and default_season is not None:
+                season = default_season
+        return candidate_index, season
+    return None, 1
+
+
+def _render_title_tokens(
+    kept: tuple[_Token, ...],
+    dropped: set[int],
+    anchors: _TitleAnchors,
+    *,
+    seasonless_episode_index: int | None,
+    seasonless_season: int,
+) -> list[tuple[int, str]]:
+    """Render each surviving token, pairing it with its index in `kept`.
+
+    The index is carried through because joining needs the original
+    spacing, which is only recoverable from the token it came from.
+    """
+
+    rendered: list[tuple[int, str]] = []
     for index, token in enumerate(kept):
         if index in dropped:
             continue
-        if index == year_format_index:
+        if index == anchors.year_format_index:
             year_text = (
-                token.text[1:-1].strip()
-                if _is_bracket(token)
-                else token.text
+                token.text[1:-1].strip() if _is_bracket(token) else token.text
             )
             text = f"({year_text})"
         elif _is_bracket(token):
-            if anchor_end and index >= anchor_end:
+            # Brackets past the last landmark are release metadata.
+            if anchors.anchor_end and index >= anchors.anchor_end:
                 continue
             text = token.text
         elif _is_parenthetical(token):
@@ -1284,14 +1317,29 @@ def cleanup_title(
         else:
             text = token.text
         rendered.append((index, text))
+    return rendered
 
-    if not rendered:
-        return ""
+
+def _join_title_tokens(
+    value: str,
+    kept: tuple[_Token, ...],
+    rendered: list[tuple[int, str]],
+    *,
+    episode_index: int | None,
+) -> str:
+    """Join rendered tokens, reusing the separators from the input.
+
+    Original spacing is preserved so a dotted title stays dotted, except
+    across a gap where tokens were dropped, which becomes a space.
+    """
 
     first_index, first_text = rendered[0]
+    # A title may legitimately open with a dash; other leading punctuation
+    # is release noise.
     prefix = value[: kept[first_index].start]
     leading = prefix if prefix.strip() and set(prefix.strip()) <= {"-"} else ""
     result = f"{leading}{first_text}"
+
     previous_index = first_index
     previous_text = first_text
     for index, text in rendered[1:]:
@@ -1309,8 +1357,66 @@ def cleanup_title(
         result = f"{result}{separator}{text}"
         previous_index = index
         previous_text = text
-
     return result.strip()
+
+
+def cleanup_title(
+    value: str,
+    *,
+    is_tv: bool = False,
+    default_season: int | None = None,
+) -> str:
+    """Normalize release metadata while preserving legitimate title text."""
+
+    value = _prepare_youtube_title(value)
+    value = _strip_upload_title_descriptor(value)
+    tokens = _merge_decimal_episodes(_tokenize(value))
+    if not tokens:
+        return ""
+
+    anchors = _locate_title_anchors(value, tokens, is_tv=is_tv)
+
+    kept = tokens[
+        : _release_cut(
+            tokens,
+            anchors.anchor_end,
+            preserve_edition_titles=is_tv and anchors.episode_index is not None,
+        )
+    ]
+    # A run of language names after a movie's year is upload metadata.
+    if not is_tv and anchors.first_year_index is not None:
+        language_end = _upload_language_run_end(
+            kept,
+            anchors.first_year_index + 1,
+        )
+        if language_end is not None:
+            kept = kept[: anchors.first_year_index + 1]
+
+    dropped = _drop_leading_release_groups(kept)
+    seasonless_episode_index: int | None = None
+    seasonless_season = 1
+    if is_tv and anchors.episode_index is None:
+        seasonless_episode_index, seasonless_season = _find_seasonless_episode(
+            kept,
+            dropped,
+            default_season=default_season,
+        )
+
+    rendered = _render_title_tokens(
+        kept,
+        dropped,
+        anchors,
+        seasonless_episode_index=seasonless_episode_index,
+        seasonless_season=seasonless_season,
+    )
+    if not rendered:
+        return ""
+    return _join_title_tokens(
+        value,
+        kept,
+        rendered,
+        episode_index=anchors.episode_index,
+    )
 
 
 def _strip_trailing_release_metadata(value: str) -> str:
