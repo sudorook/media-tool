@@ -1204,6 +1204,7 @@ def decode_subtitle_bytes(data: bytes) -> str:
         raise SubtitleError("cannot determine subtitle text encoding")
     try:
         return data.decode(match.encoding)
+    # LookupError here is the builtin, raised for an unknown codec name.
     except (LookupError, UnicodeDecodeError) as error:
         raise SubtitleError(
             f"cannot decode subtitle text as {match.encoding}: {error}"

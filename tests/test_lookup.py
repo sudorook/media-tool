@@ -21,7 +21,7 @@ from unittest.mock import Mock, patch
 from media_tool.lookup import (
     HttpClient,
     LookupCancelled,
-    LookupError,
+    MediaLookupError,
     LookupQuery,
     LookupResult,
     LookupService,
@@ -206,9 +206,9 @@ class QueryTests(unittest.TestCase):
         )
 
     def test_rejects_invalid_titles(self) -> None:
-        with self.assertRaisesRegex(LookupError, "empty"):
+        with self.assertRaisesRegex(MediaLookupError, "empty"):
             parse_cleaned_title("   ", "movie")
-        with self.assertRaisesRegex(LookupError, "SxxEyy"):
+        with self.assertRaisesRegex(MediaLookupError, "SxxEyy"):
             parse_cleaned_title("Show (2020)", "tv")
 
 
@@ -488,7 +488,7 @@ class TmdbTests(unittest.TestCase):
 
     def test_reports_missing_credentials_and_episode(self) -> None:
         provider = TmdbProvider(http=FakeHttp())
-        with self.assertRaisesRegex(LookupError, "credentials"):
+        with self.assertRaisesRegex(MediaLookupError, "credentials"):
             provider.search(LookupQuery("movie", "Movie"))
 
         http = FakeHttp()
@@ -498,7 +498,7 @@ class TmdbTests(unittest.TestCase):
             else {"episodes": []}
         )
         provider = TmdbProvider(api_key="key", http=http)
-        with self.assertRaisesRegex(LookupError, "no episode"):
+        with self.assertRaisesRegex(MediaLookupError, "no episode"):
             provider.details(
                 ProviderMatch("tmdb", "1", "Show"),
                 LookupQuery("tv", "Show", season=1, episode=2),
@@ -1171,7 +1171,7 @@ class TvdbTests(unittest.TestCase):
 
     def test_rejects_movie_queries(self) -> None:
         provider = TvdbProvider(api_key="key", http=FakeHttp())
-        with self.assertRaisesRegex(LookupError, "TV series only"):
+        with self.assertRaisesRegex(MediaLookupError, "TV series only"):
             provider.search(LookupQuery("movie", "Movie"))
 
 
@@ -1274,7 +1274,7 @@ class ServiceTests(unittest.TestCase):
             service.resolve(LookupQuery("movie", "Movie", year=2020)),
             self.make_result(),
         )
-        with self.assertRaisesRegex(LookupError, "ambiguous"):
+        with self.assertRaisesRegex(MediaLookupError, "ambiguous"):
             service.resolve(LookupQuery("movie", "Movie", year=2000))
 
         selected = matches[1]
@@ -1339,7 +1339,7 @@ class ServiceTests(unittest.TestCase):
         )
         query = LookupQuery("movie", "Movie", year=2020)
 
-        with self.assertRaisesRegex(LookupError, "ambiguous"):
+        with self.assertRaisesRegex(MediaLookupError, "ambiguous"):
             service.resolve(query)
 
         service.selector = lambda values: values[0]
@@ -1360,7 +1360,7 @@ class ServiceTests(unittest.TestCase):
                     provider_name="tmdb",
                 )
 
-                with self.assertRaisesRegex(LookupError, "ambiguous"):
+                with self.assertRaisesRegex(MediaLookupError, "ambiguous"):
                     service.resolve(LookupQuery("movie", "Movie", year=2020))
 
     def test_tvdb_does_not_accept_adjacent_year_automatically(self) -> None:
@@ -1384,7 +1384,7 @@ class ServiceTests(unittest.TestCase):
             provider_name="tvdb",
         )
 
-        with self.assertRaisesRegex(LookupError, "ambiguous"):
+        with self.assertRaisesRegex(MediaLookupError, "ambiguous"):
             service.resolve(
                 LookupQuery(
                     "tv",
@@ -1572,7 +1572,7 @@ class ServiceTests(unittest.TestCase):
         provider = FakeProvider(
             "tmdb",
             matches=(ProviderMatch("tmdb", "1", "Movie", 2020),),
-            search_error=LookupError("offline"),
+            search_error=MediaLookupError("offline"),
         )
         fallback = FakeProvider(
             "tmdb-web",
@@ -1595,7 +1595,7 @@ class ServiceTests(unittest.TestCase):
         provider = FakeProvider(
             "tmdb",
             matches=(ProviderMatch("tmdb", "1", "Movie", 2020),),
-            detail_error=LookupError("detail failed"),
+            detail_error=MediaLookupError("detail failed"),
         )
         fallback = FakeProvider(
             "tmdb-web",
@@ -1615,15 +1615,15 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(len(fallback.details_calls), 1)
 
     def test_reports_all_attempt_errors(self) -> None:
-        provider = FakeProvider("tmdb", search_error=LookupError("offline"))
-        fallback = FakeProvider("tmdb-web", search_error=LookupError("blocked"))
+        provider = FakeProvider("tmdb", search_error=MediaLookupError("offline"))
+        fallback = FakeProvider("tmdb-web", search_error=MediaLookupError("blocked"))
         service = LookupService(
             "movie",
             provider=provider,
             provider_name="tmdb",
             fallback=fallback,
         )
-        with self.assertRaisesRegex(LookupError, "offline.*blocked"):
+        with self.assertRaisesRegex(MediaLookupError, "offline.*blocked"):
             service.resolve(LookupQuery("movie", "Movie"))
 
     def test_requires_configuration_without_fallback(self) -> None:
@@ -1633,11 +1633,11 @@ class ServiceTests(unittest.TestCase):
             provider_name="tmdb",
             configuration_error="missing credentials",
         )
-        with self.assertRaisesRegex(LookupError, "missing credentials"):
+        with self.assertRaisesRegex(MediaLookupError, "missing credentials"):
             service.resolve(LookupQuery("movie", "Movie"))
 
     def test_caches_failed_searches(self) -> None:
-        provider = FakeProvider("tmdb", search_error=LookupError("offline"))
+        provider = FakeProvider("tmdb", search_error=MediaLookupError("offline"))
         service = LookupService(
             "movie",
             provider=provider,
@@ -1645,7 +1645,7 @@ class ServiceTests(unittest.TestCase):
         )
 
         for _ in range(2):
-            with self.assertRaisesRegex(LookupError, "offline"):
+            with self.assertRaisesRegex(MediaLookupError, "offline"):
                 service.resolve(LookupQuery("movie", "Movie"))
         self.assertEqual(len(provider.queries), 1)
 
@@ -1788,7 +1788,7 @@ class WebFallbackTests(unittest.TestCase):
         """
         provider = PublicPageProvider("tmdb", "movie", http=http)
 
-        with self.assertRaisesRegex(LookupError, "no parseable movie"):
+        with self.assertRaisesRegex(MediaLookupError, "no parseable movie"):
             provider.details(
                 ProviderMatch("tmdb-web", "1", "Movie"),
                 LookupQuery("movie", "Movie"),
@@ -1824,7 +1824,7 @@ class WebFallbackTests(unittest.TestCase):
         provider = PublicPageProvider("tvdb", "tv", http=http)
 
         self.assertEqual(provider.search(LookupQuery("tv", "Show")), ())
-        with self.assertRaisesRegex(LookupError, "no parseable episode"):
+        with self.assertRaisesRegex(MediaLookupError, "no parseable episode"):
             provider.details(
                 ProviderMatch("tvdb-web", "show", "Show", 2020),
                 LookupQuery("tv", "Show", season=1, episode=1),
@@ -1877,7 +1877,7 @@ class WebFallbackTests(unittest.TestCase):
             selector=selector,
         )
 
-        with self.assertRaisesRegex(LookupError, "no match"):
+        with self.assertRaisesRegex(MediaLookupError, "no match"):
             service.resolve(LookupQuery("tv", "Example Comedy"))
         self.assertEqual(selector_calls, [])
 
@@ -1936,7 +1936,7 @@ class WebFallbackTests(unittest.TestCase):
         )
 
     def test_rejects_tvdb_movies(self) -> None:
-        with self.assertRaisesRegex(LookupError, "TV series only"):
+        with self.assertRaisesRegex(MediaLookupError, "TV series only"):
             PublicPageProvider("tvdb", "movie", http=FakeHttp())
 
 
@@ -2108,7 +2108,7 @@ class ConfigurationTests(unittest.TestCase):
                 credential_env(XDG_CONFIG_HOME=directory),
                 clear=True,
             ):
-                with self.assertRaisesRegex(LookupError, "is empty"):
+                with self.assertRaisesRegex(MediaLookupError, "is empty"):
                     create_lookup_service("tv", "tvdb")
 
     def test_direct_credentials_take_precedence_over_files(self) -> None:
@@ -2194,7 +2194,7 @@ class ConfigurationTests(unittest.TestCase):
                 credential_env(TMDB_API_KEY_FILE=str(path)),
                 clear=True,
             ):
-                with self.assertRaisesRegex(LookupError, "TMDB_API_KEY_FILE"):
+                with self.assertRaisesRegex(MediaLookupError, "TMDB_API_KEY_FILE"):
                     create_lookup_service("movie", "tmdb")
 
     def test_reports_missing_credential_file(self) -> None:
@@ -2205,7 +2205,7 @@ class ConfigurationTests(unittest.TestCase):
                 credential_env(TVDB_API_KEY_FILE=str(path)),
                 clear=True,
             ):
-                with self.assertRaisesRegex(LookupError, "TVDB_API_KEY_FILE"):
+                with self.assertRaisesRegex(MediaLookupError, "TVDB_API_KEY_FILE"):
                     create_lookup_service("tv", "tvdb")
 
     def test_reports_empty_credential_file(self) -> None:
@@ -2217,7 +2217,7 @@ class ConfigurationTests(unittest.TestCase):
                 credential_env(TVDB_API_KEY_FILE=str(path)),
                 clear=True,
             ):
-                with self.assertRaisesRegex(LookupError, "is empty"):
+                with self.assertRaisesRegex(MediaLookupError, "is empty"):
                     create_lookup_service("tv", "tvdb")
 
     def test_factory_allows_web_only_without_credentials(self) -> None:
@@ -2237,7 +2237,7 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_factory_rejects_tvdb_movies(self) -> None:
         with patch.dict(os.environ, credential_env(), clear=True):
-            with self.assertRaisesRegex(LookupError, "TV series only"):
+            with self.assertRaisesRegex(MediaLookupError, "TV series only"):
                 create_lookup_service("movie", "tvdb")
 
     def test_credential_discovery_ignores_the_ambient_environment(
@@ -2261,7 +2261,7 @@ class ConfigurationTests(unittest.TestCase):
                     os.environ["XDG_CONFIG_HOME"],
                     ISOLATED_CONFIG_HOME,
                 )
-                with self.assertRaisesRegex(LookupError, "credentials"):
+                with self.assertRaisesRegex(MediaLookupError, "credentials"):
                     create_lookup_service("movie", "tmdb")
 
     def test_missing_home_reports_missing_credentials(self) -> None:
@@ -2283,7 +2283,7 @@ class ConfigurationTests(unittest.TestCase):
                 "media_tool.lookup.Path.home",
                 side_effect=RuntimeError("Could not determine home"),
             ):
-                with self.assertRaisesRegex(LookupError, "credentials"):
+                with self.assertRaisesRegex(MediaLookupError, "credentials"):
                     create_lookup_service("movie", "tmdb")
 
     def test_missing_home_still_allows_explicit_credentials(self) -> None:
@@ -2334,7 +2334,7 @@ class ConfigurationTests(unittest.TestCase):
                 credential_env(XDG_CONFIG_HOME=directory),
                 clear=True,
             ):
-                with self.assertRaisesRegex(LookupError, "credentials"):
+                with self.assertRaisesRegex(MediaLookupError, "credentials"):
                     create_lookup_service("movie", "tmdb")
 
 

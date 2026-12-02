@@ -14,7 +14,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from media_tool.lookup import LookupCancelled, LookupError, ProviderMatch
+from media_tool.lookup import LookupCancelled, MediaLookupError, ProviderMatch
 from media_tool.naming import TitleMetadata
 from media_tool.prepare import MediaTarget
 from media_tool.rename_workflow import (
@@ -297,7 +297,7 @@ class OrganizationPlanningTests(unittest.TestCase):
             stderr = io.StringIO()
             with patch(
                 "media_tool.rename_workflow.lookup_service",
-                side_effect=LookupError("missing credentials"),
+                side_effect=MediaLookupError("missing credentials"),
             ), redirect_stderr(stderr):
                 result = build_organization_plan(
                     self.arguments(),

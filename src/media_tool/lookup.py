@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import builtins
 import json
 import os
 import re
@@ -70,15 +69,15 @@ _JSON_LD_HTML_COMMENT_RE = re.compile(
 )
 
 
-class LookupError(ValueError):
+class MediaLookupError(ValueError):
     """Raised when requested provider metadata cannot be obtained safely."""
 
 
-class LookupCancelled(LookupError):
+class LookupCancelled(MediaLookupError):
     """Raised when an ambiguous match is not selected."""
 
 
-class ProviderRequestError(LookupError):
+class ProviderRequestError(MediaLookupError):
     """Raised for HTTP, transport, or response-decoding failures."""
 
     def __init__(self, message: str, *, status: int | None = None) -> None:
@@ -145,7 +144,7 @@ class LookupResult:
         if self.media_type == "movie":
             return title
         if self.season is None or self.episode is None:
-            raise LookupError("TV lookup result has no season or episode")
+            raise MediaLookupError("TV lookup result has no season or episode")
         title = f"{title} S{self.season:02d}E{self.episode:02d}"
         if self.episode_title:
             title = f"{title} - {self.episode_title.strip()}"
@@ -259,7 +258,10 @@ class HttpClient:
             )
         try:
             return data.decode(charset, errors="replace")
-        except builtins.LookupError as error:
+        # The builtin LookupError: decode raises it for a codec name it
+        # does not know. Spelling it plainly only became possible once
+        # this module stopped shadowing it.
+        except LookupError as error:
             raise ProviderRequestError(
                 f"unknown response charset from {_safe_url(url)}"
             ) from error
@@ -353,27 +355,27 @@ def _validate_query(
     require_episode: bool = True,
 ) -> None:
     if query.media_type not in {"movie", "tv"}:
-        raise LookupError(f"unsupported media type {query.media_type!r}")
+        raise MediaLookupError(f"unsupported media type {query.media_type!r}")
     if not query.title.strip():
-        raise LookupError("lookup title is empty")
+        raise MediaLookupError("lookup title is empty")
     if query.year is not None and not 1000 <= query.year <= 9999:
-        raise LookupError("lookup year is out of range")
+        raise MediaLookupError("lookup year is out of range")
     if query.media_type == "movie":
         if query.season is not None or query.episode is not None:
-            raise LookupError(
+            raise MediaLookupError(
                 "movie lookup cannot include a season or episode"
             )
         return
     if query.season is not None and query.season < 0:
-        raise LookupError("TV season must be non-negative")
+        raise MediaLookupError("TV season must be non-negative")
     if query.episode is not None and query.episode < 0:
-        raise LookupError("TV episode must be non-negative")
+        raise MediaLookupError("TV episode must be non-negative")
     if require_episode and (
         query.season is None or query.episode is None
     ):
-        raise LookupError("TV lookup requires a season and episode")
+        raise MediaLookupError("TV lookup requires a season and episode")
     if query.episode_title is not None and "\x00" in query.episode_title:
-        raise LookupError("episode title contains NUL")
+        raise MediaLookupError("episode title contains NUL")
 
 
 def parse_cleaned_title(title: str, media_type: MediaType) -> LookupQuery:
@@ -381,7 +383,7 @@ def parse_cleaned_title(title: str, media_type: MediaType) -> LookupQuery:
 
     cleaned = " ".join(title.split())
     if not cleaned:
-        raise LookupError("lookup title is empty")
+        raise MediaLookupError("lookup title is empty")
     if media_type == "movie":
         match = _MOVIE_YEAR_RE.fullmatch(cleaned)
         if match is not None:
@@ -396,7 +398,7 @@ def parse_cleaned_title(title: str, media_type: MediaType) -> LookupQuery:
     if match is None:
         dated = _DATED_EPISODE_FIRST_RE.fullmatch(cleaned)
         if dated is None:
-            raise LookupError(
+            raise MediaLookupError(
                 f"{cleaned!r} has no supported SxxEyy episode identifier"
             )
         return LookupQuery(
@@ -480,7 +482,7 @@ class TmdbProvider(Provider):
         elif self.api_key:
             query["api_key"] = self.api_key
         else:
-            raise LookupError("TMDB credentials are not configured")
+            raise MediaLookupError("TMDB credentials are not configured")
         url = f"{_TMDB_BASE}{path}?{urllib.parse.urlencode(query)}"
         return self.http.get_json(url, headers=headers)
 
@@ -621,7 +623,7 @@ class TmdbProvider(Provider):
                     "TMDB episode title",
                 ),
             )
-        raise LookupError(
+        raise MediaLookupError(
             f"TMDB has no episode {query.season}x{query.episode}"
         )
 
@@ -703,7 +705,7 @@ class TvdbProvider(Provider):
     def search(self, query: LookupQuery) -> tuple[ProviderMatch, ...]:
         _validate_query(query, require_episode=False)
         if query.media_type != "tv":
-            raise LookupError("TVDB lookup supports TV series only")
+            raise MediaLookupError("TVDB lookup supports TV series only")
         parameters: dict[str, object] = {
             "query": query.title,
             "type": "series",
@@ -877,7 +879,7 @@ class TvdbProvider(Provider):
     ) -> LookupResult:
         _validate_query(query)
         if query.media_type != "tv":
-            raise LookupError("TVDB lookup supports TV series only")
+            raise MediaLookupError("TVDB lookup supports TV series only")
         identifier = _numeric_identifier(
             match.identifier,
             "TVDB identifier",
@@ -957,7 +959,7 @@ class TvdbProvider(Provider):
                     "TVDB episode title",
                 ),
             )
-        raise LookupError(
+        raise MediaLookupError(
             f"TVDB has no episode {query.season}x{query.episode}"
         )
 
@@ -1097,7 +1099,7 @@ def _parse_page(url: str, html: str) -> _PageParser:
         parser.feed(html)
         parser.close()
     except Exception as error:
-        raise LookupError(f"cannot parse public page {_safe_url(url)}") from error
+        raise MediaLookupError(f"cannot parse public page {_safe_url(url)}") from error
     return parser
 
 
@@ -1276,7 +1278,7 @@ class PublicPageProvider(Provider):
         http: HttpClient | None = None,
     ) -> None:
         if provider == "tvdb" and media_type != "tv":
-            raise LookupError("TVDB web fallback supports TV series only")
+            raise MediaLookupError("TVDB web fallback supports TV series only")
         self.provider = provider
         self.media_type = media_type
         self.name = f"{provider}-web"
@@ -1309,7 +1311,7 @@ class PublicPageProvider(Provider):
     def search(self, query: LookupQuery) -> tuple[ProviderMatch, ...]:
         _validate_query(query, require_episode=False)
         if query.media_type != self.media_type:
-            raise LookupError("web fallback media type does not match query")
+            raise MediaLookupError("web fallback media type does not match query")
         if self.provider == "tmdb":
             url = (
                 f"{_TMDB_WEB}/search?"
@@ -1372,7 +1374,7 @@ class PublicPageProvider(Provider):
     ) -> LookupResult:
         _validate_query(query)
         if query.media_type != self.media_type:
-            raise LookupError("web fallback media type does not match query")
+            raise MediaLookupError("web fallback media type does not match query")
         if self.provider == "tmdb":
             path = _tmdb_web_path(match, self.media_type)
             base = f"{_TMDB_WEB}{path}"
@@ -1399,7 +1401,7 @@ class PublicPageProvider(Provider):
                 {"movie", "creativework"},
             )
             if movie is None:
-                raise LookupError(
+                raise MediaLookupError(
                     "public page has no parseable movie metadata"
                 )
             return LookupResult(
@@ -1445,7 +1447,7 @@ class PublicPageProvider(Provider):
             if episode is None:
                 episode = _episode_from_table_rows(season_rows, query)
         if episode is None:
-            raise LookupError(
+            raise MediaLookupError(
                 "public page has no parseable episode metadata"
             )
         return LookupResult(
@@ -1514,7 +1516,7 @@ def _select_match(
     year_tolerance: int = 0,
 ) -> ProviderMatch:
     if not matches:
-        raise LookupError(f"no provider match for {query.title!r}")
+        raise MediaLookupError(f"no provider match for {query.title!r}")
     wanted = _normalized_title(query.title)
     exact = [
         match
@@ -1539,7 +1541,7 @@ def _select_match(
         return exact[0]
 
     if selector is None:
-        raise LookupError(
+        raise MediaLookupError(
             f"provider results for {query.title!r} are ambiguous"
         )
     selected = selector(tuple(matches))
@@ -1569,7 +1571,7 @@ class LookupService:
         self.configuration_error = configuration_error
         self._resolved: dict[str, LookupResult] = {}
         self._matches: dict[str, tuple[ProviderMatch, ...]] = {}
-        self._search_errors: dict[str, LookupError] = {}
+        self._search_errors: dict[str, MediaLookupError] = {}
         self._selections: dict[str, ProviderMatch] = {}
 
     def resolve_title(self, cleaned_title: str) -> str:
@@ -1587,7 +1589,7 @@ class LookupService:
     def resolve(self, query: LookupQuery) -> LookupResult:
         _validate_query(query, require_episode=False)
         if query.media_type != self.media_type:
-            raise LookupError("lookup media type does not match service")
+            raise MediaLookupError("lookup media type does not match service")
         key = query.cache_key(self.provider_name)
         cached = self._resolved.get(key)
         if cached is not None:
@@ -1600,7 +1602,7 @@ class LookupService:
         ]
         errors: list[str] = []
         if not attempts:
-            raise LookupError(
+            raise MediaLookupError(
                 self.configuration_error
                 or f"{self.provider_name} credentials are not configured"
             )
@@ -1615,7 +1617,7 @@ class LookupService:
             if matches is None:
                 try:
                     matches = provider.search(query)
-                except LookupError as error:
+                except MediaLookupError as error:
                     self._search_errors[search_key] = error
                     errors.append(str(error))
                     continue
@@ -1640,14 +1642,14 @@ class LookupService:
                 self._selections[search_key] = selected
             try:
                 result = provider.details(selected, query)
-            except LookupError as error:
+            except MediaLookupError as error:
                 errors.append(str(error))
                 continue
             self._resolved[key] = result
             return result
 
         detail = "; ".join(errors) if errors else "no usable provider result"
-        raise LookupError(
+        raise MediaLookupError(
             f"cannot resolve {query.title!r} with {self.provider_name}: {detail}"
         )
 
@@ -1689,21 +1691,21 @@ def _credential_from_environment(name: str) -> str | None:
         except FileNotFoundError:
             return None
         except OSError as error:
-            raise LookupError(
+            raise MediaLookupError(
                 f"cannot read {name} credential file {str(path)!r}: {error}"
             ) from error
         if not value:
-            raise LookupError(f"{name} credential file {str(path)!r} is empty")
+            raise MediaLookupError(f"{name} credential file {str(path)!r} is empty")
         return value
 
     try:
         value = Path(file_path).read_text(encoding="utf-8").strip()
     except OSError as error:
-        raise LookupError(
+        raise MediaLookupError(
             f"cannot read {file_name} {file_path!r}: {error}"
         ) from error
     if not value:
-        raise LookupError(f"{file_name} {file_path!r} is empty")
+        raise MediaLookupError(f"{file_name} {file_path!r} is empty")
     return value
 
 
@@ -1732,15 +1734,15 @@ def _tmdb_from_environment(
     token = key = None
     try:
         token = _credential_from_environment("TMDB_READ_ACCESS_TOKEN")
-    except LookupError as error:
+    except MediaLookupError as error:
         errors.append(str(error))
     try:
         key = _credential_from_environment("TMDB_API_KEY")
-    except LookupError as error:
+    except MediaLookupError as error:
         errors.append(str(error))
     if not token and not key:
         if errors:
-            raise LookupError("; ".join(errors))
+            raise MediaLookupError("; ".join(errors))
         return None
     return TmdbProvider(
         read_access_token=token or None,
@@ -1770,7 +1772,7 @@ def create_lookup_service(
     """Create a configured lookup service without performing network I/O."""
 
     if provider_name == "tvdb" and media_type != "tv":
-        raise LookupError("TVDB lookup supports TV series only")
+        raise MediaLookupError("TVDB lookup supports TV series only")
     if provider_name == "tmdb":
         provider = _tmdb_from_environment(http)
         hint = (
@@ -1787,7 +1789,7 @@ def create_lookup_service(
             "TVDB_PIN/TVDB_PIN_FILE is optional"
         )
     else:
-        raise LookupError(f"unsupported provider {provider_name!r}")
+        raise MediaLookupError(f"unsupported provider {provider_name!r}")
 
     fallback = (
         PublicPageProvider(provider_name, media_type, http=http)
@@ -1795,7 +1797,7 @@ def create_lookup_service(
         else None
     )
     if provider is None and fallback is None:
-        raise LookupError(f"{provider_name} credentials are not configured; {hint}")
+        raise MediaLookupError(f"{provider_name} credentials are not configured; {hint}")
     return LookupService(
         media_type,
         provider=provider,
@@ -1808,10 +1810,10 @@ def create_lookup_service(
 __all__ = [
     "HttpClient",
     "LookupCancelled",
-    "LookupError",
     "LookupQuery",
     "LookupResult",
     "LookupService",
+    "MediaLookupError",
     "MediaType",
     "Provider",
     "ProviderMatch",

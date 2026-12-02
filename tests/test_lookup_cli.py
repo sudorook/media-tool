@@ -15,7 +15,7 @@ from typing import Callable
 from unittest.mock import patch
 
 from media_tool.cli import main
-from media_tool.lookup import LookupCancelled, LookupError, ProviderMatch
+from media_tool.lookup import LookupCancelled, MediaLookupError, ProviderMatch
 from media_tool.naming import (
     RenameExecutionError,
     RenameOperation,
@@ -1126,7 +1126,7 @@ class LookupExecutionTests(CliHarness):
             )
 
     def test_failed_lookup_renames_nothing(self) -> None:
-        service = FakeLookupService(error=LookupError("provider unavailable"))
+        service = FakeLookupService(error=MediaLookupError("provider unavailable"))
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / "Movie.2020.mkv"
@@ -1202,7 +1202,7 @@ class LookupExecutionTests(CliHarness):
             status, stdout, stderr = self.run_cli(
                 root,
                 ["--type", "movie", "--lookup", "--provider", "tmdb"],
-                create_error=LookupError("missing credentials"),
+                create_error=MediaLookupError("missing credentials"),
             )
 
             self.assertEqual(status, 1)

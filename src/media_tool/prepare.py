@@ -10,7 +10,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from .lookup import LookupError, parse_cleaned_title
+from .lookup import MediaLookupError, parse_cleaned_title
 from .naming import (
     InvalidFilenameError,
     MediaKind,
@@ -131,10 +131,10 @@ def _video_episode_number(video: Path) -> int | None:
     stem = Path(normalized.name).stem
     try:
         query = parse_cleaned_title(stem, "tv")
-    except LookupError:
+    except MediaLookupError:
         try:
             query = parse_cleaned_title(f"Video {stem}", "tv")
-        except LookupError:
+        except MediaLookupError:
             return None
     return query.episode
 

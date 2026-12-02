@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 
 import media_tool
+import media_tool.lookup
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PYPROJECT = PROJECT_ROOT / "pyproject.toml"
@@ -153,6 +154,53 @@ class PackageSurfaceTests(unittest.TestCase):
             with self.subTest(name=name):
                 exported = getattr(media_tool, name)
                 self.assertTrue(issubclass(exported, BaseException))
+
+
+class ExceptionNamingTests(unittest.TestCase):
+    """The lookup error must not shadow the builtin ``LookupError``.
+
+    ``bytes.decode`` raises the builtin for an unknown codec name, and
+    both ``lookup`` and ``subtitles`` rely on catching exactly that. A
+    domain exception sharing the name meant the two were
+    indistinguishable by spelling, and any module importing it lost the
+    builtin for its whole body.
+    """
+
+    def test_media_lookup_error_is_distinct_from_the_builtin(self) -> None:
+        self.assertIsNot(media_tool.MediaLookupError, LookupError)
+        self.assertFalse(
+            issubclass(media_tool.MediaLookupError, LookupError),
+        )
+        self.assertTrue(
+            issubclass(media_tool.MediaLookupError, ValueError),
+        )
+
+    def test_the_package_does_not_export_the_builtin_name(self) -> None:
+        self.assertNotIn("LookupError", media_tool.__all__)
+
+    def test_lookup_subclasses_derive_from_the_renamed_error(self) -> None:
+        for name in ("LookupCancelled", "ProviderRequestError"):
+            with self.subTest(name=name):
+                exported = getattr(media_tool.lookup, name)
+                self.assertTrue(
+                    issubclass(exported, media_tool.MediaLookupError),
+                )
+
+    def test_no_module_shadows_the_builtin_lookup_error(self) -> None:
+        """Importing a module must leave the builtin reachable."""
+
+        for name in (
+            "lookup",
+            "subtitles",
+            "prepare",
+            "movie",
+            "tvshow",
+            "rename_workflow",
+        ):
+            with self.subTest(module=name):
+                module = importlib.import_module(f"media_tool.{name}")
+                shadow = getattr(module, "LookupError", LookupError)
+                self.assertIs(shadow, LookupError)
 
 
 if __name__ == "__main__":

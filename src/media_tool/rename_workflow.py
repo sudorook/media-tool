@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .lookup import (
     LookupCancelled,
-    LookupError,
+    MediaLookupError,
     LookupService,
     ProviderMatch,
     create_lookup_service,
@@ -185,7 +185,7 @@ def build_organization_plan(
                 provider_name or "",
                 web_fallback=arguments.web_fallback,
             )
-        except LookupError as error:
+        except MediaLookupError as error:
             print(f"error: cannot configure lookup: {error}", file=sys.stderr)
             return None
         title_lookup = cached_lookup(service.resolve_name)
@@ -212,7 +212,7 @@ def build_organization_plan(
     except OSError as error:
         print(f"error: cannot scan current directory: {error}", file=sys.stderr)
         return None
-    except LookupError as error:
+    except MediaLookupError as error:
         print(f"error: lookup failed: {error}", file=sys.stderr)
         return None
 

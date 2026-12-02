@@ -14,7 +14,7 @@ from unittest.mock import patch
 from media_tool import (
     EpisodeContext,
     InvalidFilenameError,
-    LookupError,
+    MediaLookupError,
     MediaProbeError,
     RenameExecutionError,
     RenameOperation,
@@ -1521,9 +1521,9 @@ class RenamePlanTests(unittest.TestCase):
             source.write_bytes(b"")
 
             def lookup(title: str) -> str:
-                raise LookupError("provider unavailable")
+                raise MediaLookupError("provider unavailable")
 
-            with self.assertRaisesRegex(LookupError, "provider unavailable"):
+            with self.assertRaisesRegex(MediaLookupError, "provider unavailable"):
                 build_rename_plan(root, title_lookup=lookup)
 
             self.assertTrue(source.exists())

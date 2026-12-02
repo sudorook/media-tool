@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .lookup import LookupCancelled, LookupError, parse_cleaned_title
+from .lookup import LookupCancelled, MediaLookupError, parse_cleaned_title
 from .naming import (
     EpisodeContext,
     InvalidFilenameError,
@@ -122,7 +122,7 @@ class TvshowOrganizer(FolderOrganizer):
                     )
             except LookupCancelled:
                 raise
-            except (InvalidFilenameError, LookupError):
+            except (InvalidFilenameError, MediaLookupError):
                 continue
             if query.season is None:
                 continue
@@ -168,7 +168,7 @@ class TvshowOrganizer(FolderOrganizer):
             )
         try:
             query = parse_cleaned_title(title, "tv")
-        except LookupError as error:
+        except MediaLookupError as error:
             raise InvalidFilenameError(
                 f"cannot organize {source.name!r}: {error}"
             ) from error
