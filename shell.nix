@@ -20,6 +20,7 @@ in
       pkgs.ffmpeg-headless
       pkgs.imagemagick
       pkgs.ruff
+      pkgs.pyright
     ];
 
     shellHook = ''

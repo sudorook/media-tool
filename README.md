@@ -148,6 +148,11 @@ metadata or embed subtitles. It accepts the same `--type`, `--lookup`,
 Companion audio and subtitle files that share the video's base name are renamed
 with it.
 
+`rename` recognizes more containers than `prepare` does, because it only
+changes names: `.avi`, `.flv`, `.m2ts`, `.m4v`, `.mkv`, `.mov`, `.mp4`,
+`.mpeg`, `.mpg`, `.ts`, `.webm`, and `.wmv`. The metadata and subtitle
+stages are limited to the four listed under `prepare`.
+
 ### strip
 
 ```bash
@@ -161,7 +166,9 @@ Matroska, MP4, M4V, MOV, and WebM, plus JPEG files with `.jpg` or `.jpeg`
 extensions.
 
 This command changes the input immediately. Use `-k`, `--keep`, or `--backup` to
-retain the original as a timestamped backup after success.
+retain the original after success, as a file named
+`<filename>_YYYYMMDD-HHMMSS.bak` beside it. This differs from `prepare` and
+`subtitles`, which retain a `backup_YYYYMMDD-HHMMSS` directory.
 
 ### subtitles
 
@@ -293,6 +300,13 @@ Show (2020) [tvdbid-123]/
     Show (2020) S01E02 - Episode Title.mkv
 ```
 
+That example assumes `--lookup`: the year, the provider identifier, and the
+episode title all come from a provider. Offline, the same file becomes
+`Show/Season 1/Show S01E02.mkv`.
+
+Season 0 is placed in a `Specials` directory rather than `Season 0`, and an
+existing `Specials` directory is recognized as such.
+
 The movie version label includes the video resolution and, when a default audio
 stream is available, its channel layout. A trailing `+` means at least one other
 audio stream has a different channel layout:
@@ -333,13 +347,27 @@ run backup unless `-k` is supplied. Retained backups are named
 working. Their backup options retain those files after success. If replacement
 fails after an original has been moved aside, the backup is kept for recovery.
 
-After each remux, the packet counts of the output's video and audio streams are
-compared with the original's. If they differ, the original is kept and the
-command reports an error.
+After each video remux, the packet counts of the output's video and audio
+streams are compared with the original's. If they differ, the original is kept
+and the command reports an error. JPEG files have no packets to count, so this
+check does not apply to them.
 
-Add `--debug` to a command to write a `debug_YYYYMMDD-HHMMSS` directory with a
-log and preserved failed outputs. The directory is created near the input or
-target.
+Add `--debug` to a command to collect a log and keep failed outputs. Debug
+records are buffered and only written when the run fails: a successful
+`--debug` run leaves nothing behind. On failure a `debug_YYYYMMDD-HHMMSS`
+directory is created near the input or target, holding `debug.log` and any
+preserved outputs. Debug records are also printed to standard error as the run
+proceeds.
+
+`--debug` may be given either to the subcommand or before it, so both of these
+are equivalent:
+
+```bash
+media-tool strip --debug input.mkv
+media-tool --debug strip input.mkv
+```
+
+In the second form it must come first, before the subcommand name.
 
 ## Entry points
 
@@ -356,6 +384,45 @@ media-tool subtitles
 Earlier versions also installed `vidname-cleanup`, `strip-metadata`, and
 `add-subtitles` as standalone commands. They have been removed; use the
 corresponding `media-tool` subcommand instead.
+
+## Development
+
+`nix-shell` provides Python with the runtime dependencies, FFmpeg,
+ImageMagick, Ruff, and Pyright. In that shell `media-tool` runs the working
+tree, and `src/` comes first on `PYTHONPATH`, so the suite exercises your
+edits rather than an installed copy.
+
+Run the tests, the linter, and the type checker:
+
+```bash
+python -m unittest discover -s tests -p 'test_*.py'
+ruff check src tests
+pyright src tests
+```
+
+A single module, class, or test:
+
+```bash
+python -m unittest tests.test_staging
+python -m unittest tests.test_staging.ClaimSuffixedPathTests
+```
+
+`nix-build` runs the same suite in its check phase.
+
+Tests that need FFmpeg or ImageMagick skip themselves when the binary is
+absent, so a green run on a machine without them is not a full run; the
+skip count is reported.
+
+### Platform support
+
+Linux and macOS are supported. Windows is best effort: the code avoids
+POSIX-only assumptions and `--names portable` exists for it, but it is not
+covered by automated runs. Tests that depend on POSIX file permissions skip
+themselves elsewhere.
+
+Note that `--names` defaults to the platform Media Tool runs on, not the
+platform that reads the library. Pass it explicitly when those differ --
+writing to a share that Windows clients browse, for instance.
 
 ## License
 
