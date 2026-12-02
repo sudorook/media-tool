@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import io
-import json
 import os
 import tempfile
 import unittest
@@ -36,6 +35,7 @@ from media_tool.lookup import (
 )
 from media_tool.lookup import Provider, _safe_url
 from media_tool.naming import TitleMetadata
+from tests.support import ISOLATED_CONFIG_HOME, credential_env
 
 
 class FakeHttp:
@@ -1939,22 +1939,26 @@ class ConfigurationTests(unittest.TestCase):
     def test_factory_reads_credentials_and_builds_fallback(self) -> None:
         with patch.dict(
             os.environ,
-            {
-                "TMDB_READ_ACCESS_TOKEN": "token",
-                "TMDB_API_KEY": "",
-                "TVDB_API_KEY": "",
-                "TVDB_PIN": "",
-            },
-            clear=False,
+            credential_env(
+                TMDB_READ_ACCESS_TOKEN="token",
+                TMDB_API_KEY="",
+                TVDB_API_KEY="",
+                TVDB_PIN="",
+            ),
+            clear=True,
         ):
             service = create_lookup_service(
                 "movie",
                 "tmdb",
                 web_fallback=True,
-                )
+            )
 
         self.assertIsNotNone(service.provider)
         self.assertIsNotNone(service.fallback)
+        provider = service.provider
+        assert isinstance(provider, TmdbProvider)
+        self.assertEqual(provider.read_access_token, "token")
+        self.assertIsNone(provider.api_key)
 
     def test_factory_reads_tmdb_credentials_from_files(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1964,12 +1968,12 @@ class ConfigurationTests(unittest.TestCase):
             key_path.write_text("file-key\n", encoding="utf-8")
             with patch.dict(
                 os.environ,
-                {
-                    "TMDB_READ_ACCESS_TOKEN": "",
-                    "TMDB_READ_ACCESS_TOKEN_FILE": str(token_path),
-                    "TMDB_API_KEY": "",
-                    "TMDB_API_KEY_FILE": str(key_path),
-                },
+                credential_env(
+                    TMDB_READ_ACCESS_TOKEN="",
+                    TMDB_READ_ACCESS_TOKEN_FILE=str(token_path),
+                    TMDB_API_KEY="",
+                    TMDB_API_KEY_FILE=str(key_path),
+                ),
                 clear=True,
             ):
                 service = create_lookup_service("movie", "tmdb")
@@ -1988,12 +1992,12 @@ class ConfigurationTests(unittest.TestCase):
             pin_path.write_text("file-pin\n", encoding="utf-8")
             with patch.dict(
                 os.environ,
-                {
-                    "TVDB_API_KEY": "",
-                    "TVDB_API_KEY_FILE": str(key_path),
-                    "TVDB_PIN": "",
-                    "TVDB_PIN_FILE": str(pin_path),
-                },
+                credential_env(
+                    TVDB_API_KEY="",
+                    TVDB_API_KEY_FILE=str(key_path),
+                    TVDB_PIN="",
+                    TVDB_PIN_FILE=str(pin_path),
+                ),
                 clear=True,
             ):
                 service = create_lookup_service("tv", "tvdb")
@@ -2022,7 +2026,7 @@ class ConfigurationTests(unittest.TestCase):
             )
             with patch.dict(
                 os.environ,
-                {"XDG_CONFIG_HOME": directory},
+                credential_env(XDG_CONFIG_HOME=directory),
                 clear=True,
             ):
                 tmdb_service = create_lookup_service("movie", "tmdb")
@@ -2051,7 +2055,7 @@ class ConfigurationTests(unittest.TestCase):
             )
             with patch.dict(
                 os.environ,
-                {"HOME": directory},
+                credential_env(HOME=directory, XDG_CONFIG_HOME=None),
                 clear=True,
             ):
                 service = create_lookup_service("movie", "tmdb")
@@ -2074,10 +2078,10 @@ class ConfigurationTests(unittest.TestCase):
             explicit_path.write_text("explicit-key\n", encoding="utf-8")
             with patch.dict(
                 os.environ,
-                {
-                    "XDG_CONFIG_HOME": str(Path(directory, "config")),
-                    "TMDB_API_KEY_FILE": str(explicit_path),
-                },
+                credential_env(
+                    XDG_CONFIG_HOME=str(Path(directory, "config")),
+                    TMDB_API_KEY_FILE=str(explicit_path),
+                ),
                 clear=True,
             ):
                 service = create_lookup_service("movie", "tmdb")
@@ -2096,7 +2100,7 @@ class ConfigurationTests(unittest.TestCase):
             )
             with patch.dict(
                 os.environ,
-                {"XDG_CONFIG_HOME": directory},
+                credential_env(XDG_CONFIG_HOME=directory),
                 clear=True,
             ):
                 with self.assertRaisesRegex(LookupError, "is empty"):
@@ -2106,12 +2110,12 @@ class ConfigurationTests(unittest.TestCase):
         missing = "/nonexistent/media-tool/credential"
         with patch.dict(
             os.environ,
-            {
-                "TMDB_READ_ACCESS_TOKEN": "direct-token",
-                "TMDB_READ_ACCESS_TOKEN_FILE": missing,
-                "TMDB_API_KEY": "direct-key",
-                "TMDB_API_KEY_FILE": missing,
-            },
+            credential_env(
+                TMDB_READ_ACCESS_TOKEN="direct-token",
+                TMDB_READ_ACCESS_TOKEN_FILE=missing,
+                TMDB_API_KEY="direct-key",
+                TMDB_API_KEY_FILE=missing,
+            ),
             clear=True,
         ):
             service = create_lookup_service("movie", "tmdb")
@@ -2126,12 +2130,11 @@ class ConfigurationTests(unittest.TestCase):
         with self.subTest(configured="token"):
             with patch.dict(
                 os.environ,
-                {
-                    "TMDB_READ_ACCESS_TOKEN": "direct-token",
-                    "TMDB_API_KEY": "",
-                    "TMDB_API_KEY_FILE": missing,
-                    "XDG_CONFIG_HOME": "/nonexistent/media-tool-config",
-                },
+                credential_env(
+                    TMDB_READ_ACCESS_TOKEN="direct-token",
+                    TMDB_API_KEY="",
+                    TMDB_API_KEY_FILE=missing,
+                ),
                 clear=True,
             ):
                 service = create_lookup_service("movie", "tmdb")
@@ -2144,12 +2147,11 @@ class ConfigurationTests(unittest.TestCase):
         with self.subTest(configured="key"):
             with patch.dict(
                 os.environ,
-                {
-                    "TMDB_READ_ACCESS_TOKEN": "",
-                    "TMDB_READ_ACCESS_TOKEN_FILE": missing,
-                    "TMDB_API_KEY": "direct-key",
-                    "XDG_CONFIG_HOME": "/nonexistent/media-tool-config",
-                },
+                credential_env(
+                    TMDB_READ_ACCESS_TOKEN="",
+                    TMDB_READ_ACCESS_TOKEN_FILE=missing,
+                    TMDB_API_KEY="direct-key",
+                ),
                 clear=True,
             ):
                 service = create_lookup_service("movie", "tmdb")
@@ -2168,7 +2170,7 @@ class ConfigurationTests(unittest.TestCase):
             )
             with patch.dict(
                 os.environ,
-                {"XDG_CONFIG_HOME": directory},
+                credential_env(XDG_CONFIG_HOME=directory),
                 clear=True,
             ):
                 service = create_lookup_service("tv", "tvdb")
@@ -2184,7 +2186,7 @@ class ConfigurationTests(unittest.TestCase):
             path.mkdir()
             with patch.dict(
                 os.environ,
-                {"TMDB_API_KEY_FILE": str(path)},
+                credential_env(TMDB_API_KEY_FILE=str(path)),
                 clear=True,
             ):
                 with self.assertRaisesRegex(LookupError, "TMDB_API_KEY_FILE"):
@@ -2195,7 +2197,7 @@ class ConfigurationTests(unittest.TestCase):
             path = Path(directory, "missing-key")
             with patch.dict(
                 os.environ,
-                {"TVDB_API_KEY_FILE": str(path)},
+                credential_env(TVDB_API_KEY_FILE=str(path)),
                 clear=True,
             ):
                 with self.assertRaisesRegex(LookupError, "TVDB_API_KEY_FILE"):
@@ -2207,7 +2209,7 @@ class ConfigurationTests(unittest.TestCase):
             path.write_text(" \n\t", encoding="utf-8")
             with patch.dict(
                 os.environ,
-                {"TVDB_API_KEY_FILE": str(path)},
+                credential_env(TVDB_API_KEY_FILE=str(path)),
                 clear=True,
             ):
                 with self.assertRaisesRegex(LookupError, "is empty"):
@@ -2217,7 +2219,7 @@ class ConfigurationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with patch.dict(
                 os.environ,
-                {"XDG_CONFIG_HOME": directory},
+                credential_env(XDG_CONFIG_HOME=directory),
                 clear=True,
             ):
                 service = create_lookup_service(
@@ -2229,14 +2231,62 @@ class ConfigurationTests(unittest.TestCase):
         self.assertIsNotNone(service.fallback)
 
     def test_factory_rejects_tvdb_movies(self) -> None:
-        with self.assertRaisesRegex(LookupError, "TV series only"):
-            create_lookup_service("movie", "tvdb")
+        with patch.dict(os.environ, credential_env(), clear=True):
+            with self.assertRaisesRegex(LookupError, "TV series only"):
+                create_lookup_service("movie", "tvdb")
+
+    def test_credential_discovery_ignores_the_ambient_environment(
+        self,
+    ) -> None:
+        """Guard the hermetic-environment contract itself.
+
+        A real ``TMDB_API_KEY`` in the developer's shell (``.envrc``
+        sources ``.env``) must not reach the factory, and credential
+        discovery must not fall back to the real ``~/.config``.
+        """
+
+        with patch.dict(
+            os.environ,
+            {"TMDB_API_KEY": "leaked-from-the-real-environment"},
+            clear=False,
+        ):
+            with patch.dict(os.environ, credential_env(), clear=True):
+                self.assertNotIn("TMDB_API_KEY", os.environ)
+                self.assertEqual(
+                    os.environ["XDG_CONFIG_HOME"],
+                    ISOLATED_CONFIG_HOME,
+                )
+                with self.assertRaisesRegex(LookupError, "credentials"):
+                    create_lookup_service("movie", "tmdb")
+
+    def test_missing_home_currently_escapes_as_runtime_error(self) -> None:
+        """Pin the current behavior when no home directory resolves.
+
+        ``_default_credential_path`` calls ``Path.home()``, which raises
+        ``RuntimeError`` when neither ``HOME`` nor a passwd entry
+        resolves -- containers and systemd units using ``ProtectHome``
+        hit this. Nothing converts it into a ``LookupError`` yet, so this
+        test documents the leak rather than the desired behavior; tighten
+        it to ``assertRaises(LookupError)`` when that is fixed.
+        """
+
+        with patch.dict(
+            os.environ,
+            credential_env(HOME=None, XDG_CONFIG_HOME=None),
+            clear=True,
+        ):
+            with patch(
+                "media_tool.lookup.Path.home",
+                side_effect=RuntimeError("Could not determine home"),
+            ):
+                with self.assertRaises(RuntimeError):
+                    create_lookup_service("movie", "tmdb")
 
     def test_factory_rejects_missing_credentials_without_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             with patch.dict(
                 os.environ,
-                {"XDG_CONFIG_HOME": directory},
+                credential_env(XDG_CONFIG_HOME=directory),
                 clear=True,
             ):
                 with self.assertRaisesRegex(LookupError, "credentials"):

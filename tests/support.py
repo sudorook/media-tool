@@ -93,23 +93,33 @@ class FakeLookupService:
         )
 
 
-def fake_lookup_service(
-    replacements: dict[str, str] | None = None,
-    error: Exception | None = None,
-    provider: str | None = None,
-    identifier: str | None = None,
-    *,
-    strict: bool = False,
-) -> FakeLookupService:
-    """Create a fake lookup service that defaults to lenient resolution."""
+ISOLATED_CONFIG_HOME = "/nonexistent/media-tool-test-home"
 
-    return FakeLookupService(
-        replacements,
-        error,
-        provider,
-        identifier,
-        strict=strict,
-    )
+
+def credential_env(**overrides: str | None) -> dict[str, str]:
+    """Build a hermetic credential environment for ``patch.dict``.
+
+    Credential discovery falls back to ``$XDG_CONFIG_HOME/media-tool``
+    and then to ``~/.config/media-tool``, so a test that clears the
+    environment without setting them either reads the developer's real
+    credentials or, with no ``HOME`` at all, makes ``Path.home()`` raise.
+    Both variables therefore default to a path that cannot exist.
+
+    Pass an override to point one variable somewhere real, or ``None`` to
+    omit it entirely (to exercise the ``HOME`` fallback, for instance).
+    Always use with ``clear=True``.
+    """
+
+    environment = {
+        "HOME": ISOLATED_CONFIG_HOME,
+        "XDG_CONFIG_HOME": ISOLATED_CONFIG_HOME,
+    }
+    for name, value in overrides.items():
+        if value is None:
+            environment.pop(name, None)
+        else:
+            environment[name] = value
+    return environment
 
 
 def embed_result(
@@ -144,9 +154,10 @@ def cli_io(cwd: Path) -> Iterator[tuple[io.StringIO, io.StringIO]]:
 
 
 __all__ = [
+    "ISOLATED_CONFIG_HOME",
     "FakeLookupService",
     "cli_io",
+    "credential_env",
     "embed_result",
-    "fake_lookup_service",
     "make_stream",
 ]
