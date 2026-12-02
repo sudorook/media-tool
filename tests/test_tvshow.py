@@ -328,7 +328,10 @@ class DestinationTests(unittest.TestCase):
             subs.mkdir(parents=True)
             video = (
                 episode
-                / "Example Anthology.01.(Complete-Multisubs).1080p.BRRip.x264-RELGROUP.mp4"
+                / (
+                    "Example Anthology.01.(Complete-Multisubs)"
+                    ".1080p.BRRip.x264-RELGROUP.mp4"
+                )
             )
             video.write_bytes(b"video")
             (episode / "Sample 1.mp4").write_bytes(b"sample")

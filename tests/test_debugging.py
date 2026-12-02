@@ -130,7 +130,10 @@ class DebugSessionTests(unittest.TestCase):
             self.assertTrue(artifact.exists())
 
     @patch("sys.stderr", new_callable=io.StringIO)
-    def test_failure_finish_writes_log_and_resets_logger(self, _stderr: io.StringIO) -> None:
+    def test_failure_finish_writes_log_and_resets_logger(
+        self,
+        _stderr: io.StringIO,
+    ) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             debugging.configure_debug(True, "test")

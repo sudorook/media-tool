@@ -508,7 +508,10 @@ class FilenameNormalizationTests(unittest.TestCase):
             episode_context=EpisodeContext(title="Example Documentary"),
         )
         assert normalized is not None
-        self.assertEqual(present(normalized).name, "Example Documentary S2026E09 Example Episode.mkv")
+        self.assertEqual(
+            present(normalized).name,
+            "Example Documentary S2026E09 Example Episode.mkv",
+        )
 
         titled = normalize_filename_details(
             "Example Documentary.S2026E09.Example Episode.mkv",
@@ -516,7 +519,10 @@ class FilenameNormalizationTests(unittest.TestCase):
             episode_context=EpisodeContext(title="Wrong Show"),
         )
         assert titled is not None
-        self.assertEqual(titled.name, "Example Documentary S2026E09 Example Episode.mkv")
+        self.assertEqual(
+            titled.name,
+            "Example Documentary S2026E09 Example Episode.mkv",
+        )
 
     def test_movie_version_labels(self) -> None:
         label = "1080p 5.1ch"

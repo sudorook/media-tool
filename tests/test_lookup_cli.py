@@ -547,7 +547,10 @@ class TargetTests(CliHarness):
                 folder = root / season
                 folder.mkdir()
                 number = int(season.rsplit(" ", 1)[1])
-                (folder / f"Example Series S{number:02}E{episode} {title}.mkv").write_bytes(
+                name = (
+                    f"Example Series S{number:02}E{episode} {title}.mkv"
+                )
+                (folder / name).write_bytes(
                     b""
                 )
             sample = root / "Sample.mkv"
@@ -563,7 +566,11 @@ class TargetTests(CliHarness):
             self.assertEqual(stdout.count("Planned renames:"), 1)
             self.confirm.assert_called_once()
             self.assertEqual(
-                (root / "Season 1" / "Example Series (2020) S01E01 - Home.mkv").read_bytes(),
+                (
+                    root
+                    / "Season 1"
+                    / "Example Series (2020) S01E01 - Home.mkv"
+                ).read_bytes(),
                 b"",
             )
             self.assertEqual(
@@ -798,7 +805,11 @@ class TvshowTargetTests(CliHarness):
 
     def test_year_season_directory_inherits_show_title(self) -> None:
         service = FakeLookupService(
-            {"Example Documentary S2026E09 Example Episode": "Example Documentary S2026E09 Example Episode"}
+            {
+                "Example Documentary S2026E09 Example Episode": (
+                    "Example Documentary S2026E09 Example Episode"
+                )
+            }
         )
         with tempfile.TemporaryDirectory() as directory:
             parent = Path(directory)
@@ -815,7 +826,10 @@ class TvshowTargetTests(CliHarness):
             )
 
             self.assertEqual(status, 0, stderr)
-            self.assertEqual(service.calls, ["Example Documentary S2026E09 Example Episode"])
+            self.assertEqual(
+                service.calls,
+                ["Example Documentary S2026E09 Example Episode"],
+            )
             self.assertTrue(
                 (
                     parent
@@ -1173,7 +1187,9 @@ class LookupExecutionTests(CliHarness):
             self.assertEqual(source.read_bytes(), b"unchanged")
 
     def test_reports_source_and_query_once(self) -> None:
-        service = FakeLookupService({"Example Original (1960)": "Example Replacement (1960)"})
+        service = FakeLookupService(
+            {"Example Original (1960)": "Example Replacement (1960)"}
+        )
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             filename = (

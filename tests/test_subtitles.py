@@ -2123,7 +2123,10 @@ class StagedSubtitleNewlineTests(unittest.TestCase):
         _, prepared = _prepare_sources(plan, staging)
         self.assertEqual(len(prepared), 1)
         staged = prepared[0].input_path
-        return staged, staged.read_text(encoding="utf-8", newline="")
+        # Decoded from bytes rather than read_text(newline=""):
+        # read_text only grew that keyword in 3.13, and this
+        # project supports 3.10. Decoding does no translation.
+        return staged, staged.read_bytes().decode("utf-8")
 
     def temporary(self) -> str:
         directory = tempfile.TemporaryDirectory()

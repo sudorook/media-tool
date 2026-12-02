@@ -1836,7 +1836,9 @@ def create_lookup_service(
         else None
     )
     if provider is None and fallback is None:
-        raise MediaLookupError(f"{provider_name} credentials are not configured; {hint}")
+        raise MediaLookupError(
+            f"{provider_name} credentials are not configured; {hint}"
+        )
     return LookupService(
         media_type,
         provider=provider,

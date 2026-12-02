@@ -422,7 +422,10 @@ class TvshowPrepareTests(PrepareHarness):
             )
 
             self.assertEqual(status, 0, stderr)
-            self.assertEqual(service.calls, ["Example Documentary S2026E09 Example Episode"])
+            self.assertEqual(
+                service.calls,
+                ["Example Documentary S2026E09 Example Episode"],
+            )
             expected = (
                 parent
                 / "Example Documentary"
@@ -727,7 +730,12 @@ class MoviePrepareTests(PrepareHarness):
                 **_kwargs: object,
             ) -> EmbedResult:
                 plans.append(plan)
-                commands.append(build_ffmpeg_command(plan, output=temp_output(plan.output)))
+                commands.append(
+                    build_ffmpeg_command(
+                        plan,
+                        output=temp_output(plan.output),
+                    )
+                )
                 return embed_result(plan)
 
             with patch(
@@ -1101,7 +1109,11 @@ class SubtitleFlowTests(PrepareHarness):
                 subs = episode / "Subs"
                 subs.mkdir(parents=True)
                 (episode / f"Sample {number}.mp4").write_bytes(b"sample")
-                (episode / f"Example Anthology.{int(number):02d}.(Complete-Multisubs).1080p.BRRip.x264-RELGROUP.mp4").write_bytes(b"video")
+                name = (
+                    f"Example Anthology.{int(number):02d}"
+                    ".(Complete-Multisubs).1080p.BRRip.x264-RELGROUP.mp4"
+                )
+                (episode / name).write_bytes(b"video")
                 for code in ("ENG", "FRE", "GRE", "ITA", "POR", "SPA"):
                     (subs / f"{code}.srt").write_bytes(b"subtitle")
                 replacements[f"Example Anthology S01E{int(number):02d}"] = (
@@ -1168,14 +1180,22 @@ class SubtitleFlowTests(PrepareHarness):
             subs.mkdir(parents=True)
             video = (
                 episode
-                / "Example Anthology.01.(Complete-Multisubs).1080p.BRRip.x264-RELGROUP.mp4"
+                / (
+                    "Example Anthology.01.(Complete-Multisubs)"
+                    ".1080p.BRRip.x264-RELGROUP.mp4"
+                )
             )
             video.write_bytes(b"video")
             (episode / "Sample 1.mp4").write_bytes(b"sample")
             for code in ("ENG", "FRE", "GRE", "ITA", "POR", "SPA"):
                 (subs / f"{code}.srt").write_bytes(b"subtitle")
             service = FakeLookupService(
-                {"Example Anthology S01E01": "Example Anthology (1989) S01E01 - EXAMPLE ANTHOLOGY, ONE"},
+                {
+                    "Example Anthology S01E01": (
+                        "Example Anthology (1989) S01E01 "
+                        "- EXAMPLE ANTHOLOGY, ONE"
+                    )
+                },
                 provider="tvdb",
                 identifier="42",
             )
@@ -1283,7 +1303,10 @@ class SubtitleFlowTests(PrepareHarness):
             subs.mkdir(parents=True)
             (
                 release
-                / "Example.Ghost.Story.1987.(Example.Site).1080p.BRRip.x264-RELGROUP.mkv"
+                / (
+                    "Example.Ghost.Story.1987.(Example.Site)"
+                    ".1080p.BRRip.x264-RELGROUP.mkv"
+                )
             ).write_bytes(b"video")
             for code in ("ENG", "FRE", "GRE", "ITA", "POR", "SPA"):
                 (subs / f"{code}.srt").write_bytes(b"subtitle")
@@ -2582,7 +2605,9 @@ class LookupTests(PrepareHarness):
                     self.assertEqual(source.read_bytes(), b"unchanged")
 
     def test_reports_source_and_query_once(self) -> None:
-        service = FakeLookupService({"Example Original (1960)": "Example Replacement (1960)"})
+        service = FakeLookupService(
+            {"Example Original (1960)": "Example Replacement (1960)"}
+        )
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             filename = (
