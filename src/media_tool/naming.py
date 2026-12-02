@@ -217,6 +217,16 @@ _WINDOWS_RESERVED_NAMES = frozenset(
         *(f"lpt{index}" for index in range(1, 10)),
     }
 )
+# Precompiled: these run per token, so the per-call pattern-cache
+# lookup showed up in the hot path.
+_DECIMAL_EPISODE_NUMBER_RE = re.compile(r"\d+\.\d+")
+_RELEASE_REVISION_RE = re.compile(r"v\d+", re.IGNORECASE)
+_TRACK_COUNT_RE = re.compile(r"x\d+", re.IGNORECASE)
+_SPACED_DASH_GAP_RE = re.compile(r"\s+-\s+")
+_LETTER_PLURAL_RE = re.compile(r"[A-Za-z]s")
+_ROMAN_NUMERAL_RE = re.compile(r"[ivxlcdm]+", re.IGNORECASE)
+_SHORT_NUMBER_RE = re.compile(r"\d{1,3}")
+_FIRST_SEPARATED_WORD_RE = re.compile(r"[ ._-]+([^ ._-]+)")
 _SIMPLE_FLAGS = frozenset({"cc", "default", "foreign", "forced", "sdh"})
 _IGNORED_SUBTITLE_SUFFIXES = frozenset({"full"})
 _UPLOAD_LANGUAGE_MARKERS = frozenset(
@@ -679,7 +689,7 @@ def _is_decimal_episode(value: str) -> bool:
     return (
         bool(separator)
         and _token_key(prefix) in {"ep", "episode"}
-        and re.fullmatch(r"\d+\.\d+", number) is not None
+        and _DECIMAL_EPISODE_NUMBER_RE.fullmatch(number) is not None
     )
 
 
@@ -714,7 +724,7 @@ def _merge_decimal_episodes(tokens: tuple[_Token, ...]) -> tuple[_Token, ...]:
 
 
 def _is_release_revision(token: _Token) -> bool:
-    return re.fullmatch(r"v\d+", token.text, re.IGNORECASE) is not None
+    return _RELEASE_REVISION_RE.fullmatch(token.text) is not None
 
 
 def _release_tag_at(tokens: tuple[_Token, ...], index: int) -> _ReleaseTag | None:
@@ -882,7 +892,7 @@ def _upload_language_run_end(
         if key in _UPLOAD_LANGUAGE_MARKERS:
             saw_multi = saw_multi or key == "multi"
             continue
-        if re.fullmatch(r"x\d+", token.text, re.IGNORECASE) is not None:
+        if _TRACK_COUNT_RE.fullmatch(token.text) is not None:
             saw_track_count = True
             continue
         if resolve_language(token.text) is not None:
@@ -934,7 +944,7 @@ def _strip_upload_title_descriptor(value: str) -> str:
         (
             index
             for index in range(year_index - 1, 0, -1)
-            if re.fullmatch(r"\s+-\s+", tokens[index].gap_before) is not None
+            if _SPACED_DASH_GAP_RE.fullmatch(tokens[index].gap_before) is not None
         ),
         None,
     )
@@ -967,7 +977,7 @@ def _render_gap(gap: str) -> str:
 def _is_dotted_acronym_component(value: str) -> bool:
     return (
         len(value) == 1 and value.isalpha()
-    ) or re.fullmatch(r"[A-Za-z]s", value) is not None
+    ) or _LETTER_PLURAL_RE.fullmatch(value) is not None
 
 
 def _recover_mixed_annotation_year(value: str) -> str:
@@ -987,7 +997,7 @@ def _format_youtube_marker(match: re.Match[str]) -> str:
     if not value.isdecimal():
         value = (
             value.upper()
-            if re.fullmatch(r"[ivxlcdm]+", value, re.IGNORECASE) is not None
+            if _ROMAN_NUMERAL_RE.fullmatch(value) is not None
             else value.capitalize()
         )
     return f"{kind} {value}"
@@ -1025,6 +1035,8 @@ def _prepare_youtube_title(value: str) -> str:
     marker = _YOUTUBE_PART_OR_EPISODE_RE.search(remainder)
     if marker is not None:
         formatted_marker = _format_youtube_marker(marker)
+        # Necessarily built per call, since the marker comes from the
+        # title. Runs at most once per name, not per token.
         if re.search(
             rf"\b{re.escape(formatted_marker)}\b",
             base,
@@ -1165,7 +1177,7 @@ def cleanup_title(
             if (
                 not _is_bracket(candidate)
                 and not _is_parenthetical(candidate)
-                and re.fullmatch(r"\d{1,3}", candidate.text) is not None
+                and _SHORT_NUMBER_RE.fullmatch(candidate.text) is not None
                 and any(
                     index not in dropped
                     for index in range(candidate_index)
@@ -1306,7 +1318,7 @@ def _find_language_suffix_relaxed(
 def _video_language_suffix_is_metadata(stem: str, title: str) -> bool:
     if not stem.startswith(title):
         return False
-    match = re.match(r"[ ._-]+([^ ._-]+)", stem[len(title) :])
+    match = _FIRST_SEPARATED_WORD_RE.match(stem[len(title) :])
     if match is None:
         return False
     token = match.group(1)
