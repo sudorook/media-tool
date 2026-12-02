@@ -546,26 +546,35 @@ def _format_resolution(stream: StreamInfo) -> str:
     if stream.height is None or stream.height <= 0:
         raise MediaProbeError("primary video stream has no usable height")
 
+    # Every entry in _RESOLUTION_CLASSES is landscape, so compare the
+    # frame's long and short edges rather than its width and height.
+    # Taking them literally classified portrait video by the wrong axis:
+    # a 1080x1920 phone clip exceeded every class height until 2160 and
+    # was labelled 2160p, inventing a 4K version of the file.
+    long_edge = max(stream.width, stream.height)
+    short_edge = min(stream.width, stream.height)
+
     for _, height, label in _RESOLUTION_CLASSES:
-        if stream.height == height:
+        if short_edge == height:
             return label
 
-    # Ignore approximate height matches for cropped frames whose width belongs
-    # to a higher standard class, such as 1280x536 cropped from 720p.
+    # Ignore approximate short-edge matches for cropped frames whose long
+    # edge belongs to a higher standard class, such as 1280x536 cropped
+    # from 720p.
     for _, height, label in _RESOLUTION_CLASSES:
         if (
-            _matches_reference_dimension(stream.height, height)
-            and not _width_matches_higher_resolution(stream.width, height)
+            _matches_reference_dimension(short_edge, height)
+            and not _width_matches_higher_resolution(long_edge, height)
         ):
             return label
 
-    # Fall back to the first height class whose bounded frame dimensions fit.
-    # The tolerance keeps cropped or slightly tall standard-width variants in
-    # their class while 4:3 frames move up to the matching height class.
+    # Fall back to the first class whose bounded frame dimensions fit.
+    # The tolerance keeps cropped or slightly tall standard-width variants
+    # in their class while 4:3 frames move up to the matching height class.
     for width, height, label in _RESOLUTION_CLASSES:
         if (
-            stream.width <= width * _RESOLUTION_TOLERANCE
-            and stream.height <= height * _RESOLUTION_TOLERANCE
+            long_edge <= width * _RESOLUTION_TOLERANCE
+            and short_edge <= height * _RESOLUTION_TOLERANCE
         ):
             return label
     raise MediaProbeError("video resolution is above the supported 8K class")

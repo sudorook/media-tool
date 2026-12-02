@@ -649,6 +649,55 @@ class VersionLabelTests(unittest.TestCase):
                 )
                 self.assertEqual(format_version_label(info), expected)
 
+    def test_portrait_frames_match_their_landscape_class(self) -> None:
+        """Orientation must not change the resolution class.
+
+        The classes are all landscape, so reading width and height
+        literally classified vertical video by the wrong axis: a
+        1080x1920 clip exceeded every class height until 2160 and was
+        labelled 2160p, inventing a 4K version in the filename.
+        """
+
+        pairs = (
+            ((1920, 1080), (1080, 1920), "1080p"),
+            ((3840, 2160), (2160, 3840), "2160p"),
+            ((1280, 720), (720, 1280), "720p"),
+            ((640, 360), (360, 640), "360p"),
+        )
+        for landscape, portrait, expected in pairs:
+            for width, height in (landscape, portrait):
+                with self.subTest(width=width, height=height):
+                    info = MediaInfo(
+                        streams=(
+                            make_stream(
+                                0,
+                                "video",
+                                width=width,
+                                height=height,
+                                field_order="progressive",
+                            ),
+                        )
+                    )
+                    self.assertEqual(
+                        format_version_label(info),
+                        expected,
+                    )
+
+    def test_square_frames_use_their_single_dimension(self) -> None:
+        info = MediaInfo(
+            streams=(
+                make_stream(
+                    0,
+                    "video",
+                    width=1080,
+                    height=1080,
+                    field_order="progressive",
+                ),
+            )
+        )
+
+        self.assertEqual(format_version_label(info), "1080p")
+
     def test_rejects_above_8k_and_invalid_dimensions(self) -> None:
         info = MediaInfo(
             streams=(
