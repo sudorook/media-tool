@@ -761,17 +761,44 @@ def _output_container(
     return f".{requested}"
 
 
-def build_embed_plan(
-    video: str | Path,
-    options: EmbedOptions | None = None,
+def _embeds_nothing(
+    video_path: Path,
+    options: EmbedOptions,
+    default_language: LanguageTag | None,
+    *,
+    warnings: Iterable[str] = (),
+    errors: Iterable[str] = (),
 ) -> EmbedPlan:
-    """Discover, probe, and validate all subtitle embedding inputs."""
+    """Build a plan that embeds nothing, leaving the video untouched.
 
-    options = options or EmbedOptions()
-    video_path = Path(video).resolve()
+    Planning gives up early in four places -- unusable input, an
+    unscannable subtitle directory, nothing found to embed, and a failed
+    probe -- and each built this same record, differing only in the
+    warnings and errors carried out.
+    """
+
+    return EmbedPlan(
+        video=video_path,
+        output=video_path,
+        output_container=video_path.suffix.casefold(),
+        options=options,
+        default_language=default_language,
+        sources=(),
+        existing_subtitle_count=0,
+        default_source_index=None,
+        warnings=tuple(warnings),
+        errors=tuple(errors),
+    )
+
+
+def _embed_input_errors(video_path: Path, options: EmbedOptions) -> list[str]:
+    """Report everything wrong with the inputs before any probing.
+
+    All of it is checked up front so one run reports every problem,
+    rather than making the user fix them one at a time.
+    """
+
     errors: list[str] = []
-    warnings: list[str] = []
-
     if not video_path.is_file():
         errors.append(f"input video does not exist: {video_path}")
     if video_path.suffix.casefold() not in _VIDEO_CONTAINERS:
@@ -780,24 +807,112 @@ def build_embed_plan(
         _requested_output_container(options)
     except SubtitleError as error:
         errors.append(str(error))
+    return errors
 
+
+def _probe_subtitle_sources(
+    candidates: Sequence[SubtitleCandidate],
+    default_language: LanguageTag,
+    warnings: list[str],
+    errors: list[str],
+) -> list[SubtitleSource]:
+    """Probe each discovered subtitle, collecting failures as errors.
+
+    An image subtitle read through its index file may carry no language
+    of its own, in which case the default is applied -- and that is
+    worth warning about, since it is a guess.
+    """
+
+    sources: list[SubtitleSource] = []
+    for candidate in candidates:
+        try:
+            source = _probe_subtitle(candidate)
+        except (MediaProbeError, SubtitleError) as error:
+            errors.append(str(error))
+            continue
+        if candidate.index_path is not None and source.language is None:
+            unresolved = any(
+                _effective_stream_language(source, index) is None
+                for index in range(source.stream_count)
+            )
+            source = replace(source, language=default_language)
+            if unresolved:
+                warnings.append(
+                    "could not determine language for "
+                    f"{candidate.path.name!r}; "
+                    f"using {default_language.code}"
+                )
+        sources.append(source)
+    return sources
+
+
+def _mp4_subtitle_conflict(
+    existing_subtitles: Sequence[StreamInfo],
+) -> str | None:
+    """Report existing subtitle codecs that MP4 output cannot carry.
+
+    MP4 only takes a narrow set of text subtitle codecs, so copying an
+    existing track into one can fail well into the remux.
+    """
+
+    incompatible = sorted(
+        {
+            stream.codec_name or "unknown"
+            for stream in existing_subtitles
+            if not _is_text_codec_supported_for_mp4(stream.codec_name or "")
+        }
+    )
+    if not incompatible:
+        return None
+    return (
+        "existing subtitle codecs are incompatible with MP4 output: "
+        + ", ".join(incompatible)
+        + "; use --force or output Matroska"
+    )
+
+
+def _primary_video_stream(
+    streams: Sequence[StreamInfo],
+) -> tuple[str | None, int]:
+    """Find the real video track's codec and its index among video streams.
+
+    Cover art is carried as a video stream, so the first one is not
+    necessarily the picture; attached pictures are passed over, and the
+    index counts only the ones before it.
+    """
+
+    video_position = 0
+    for stream in streams:
+        if stream.codec_type.casefold() != "video":
+            continue
+        if not stream.disposition.attached_pic:
+            return stream.codec_name, video_position
+        video_position += 1
+    return None, 0
+
+
+def build_embed_plan(
+    video: str | Path,
+    options: EmbedOptions | None = None,
+) -> EmbedPlan:
+    """Discover, probe, and validate all subtitle embedding inputs."""
+
+    options = options or EmbedOptions()
+    video_path = Path(video).resolve()
+    warnings: list[str] = []
+
+    errors = _embed_input_errors(video_path, options)
     default_language = resolve_language(options.default_language)
     if default_language is None:
         errors.append(
             f"unknown default language: {options.default_language!r}"
         )
     if errors or default_language is None:
-        return EmbedPlan(
-            video=video_path,
-            output=video_path,
-            output_container=video_path.suffix.casefold(),
-            options=options,
-            default_language=default_language,
-            sources=(),
-            existing_subtitle_count=0,
-            default_source_index=None,
-            warnings=(),
-            errors=tuple(errors),
+        return _embeds_nothing(
+            video_path,
+            options,
+            default_language,
+            errors=errors,
         )
 
     try:
@@ -807,83 +922,55 @@ def build_embed_plan(
             strict_directories=options.strict_directory_matches,
         )
     except OSError as error:
-        return EmbedPlan(
-            video=video_path,
-            output=video_path,
-            output_container=video_path.suffix.casefold(),
-            options=options,
-            default_language=default_language,
-            sources=(),
-            existing_subtitle_count=0,
-            default_source_index=None,
-            warnings=(),
+        return _embeds_nothing(
+            video_path,
+            options,
+            default_language,
             errors=(f"cannot scan subtitle directory: {error}",),
         )
     warnings.extend(discovery_warnings)
 
+    # --force still rewrites the container when there is nothing to add.
     if not candidates and not options.force:
-        return EmbedPlan(
-            video=video_path,
-            output=video_path,
-            output_container=video_path.suffix.casefold(),
-            options=options,
-            default_language=default_language,
-            sources=(),
-            existing_subtitle_count=0,
-            default_source_index=None,
-            warnings=tuple(warnings),
-            errors=(),
+        return _embeds_nothing(
+            video_path,
+            options,
+            default_language,
+            warnings=warnings,
         )
 
     try:
         video_info = probe_media(video_path)
     except MediaProbeError as error:
-        errors.append(str(error))
-        video_info = None
-
-    sources: list[SubtitleSource] = []
-    if video_info is not None:
-        if not any(
-            stream.codec_type.casefold() == "video"
-            and not stream.disposition.attached_pic
-            for stream in video_info.streams
-        ):
-            errors.append(f"{video_path.name!r} has no primary video stream")
-        for candidate in candidates:
-            try:
-                source = _probe_subtitle(candidate)
-                if candidate.index_path is not None and source.language is None:
-                    unresolved = any(
-                        _effective_stream_language(source, index) is None
-                        for index in range(source.stream_count)
-                    )
-                    source = replace(source, language=default_language)
-                    if unresolved:
-                        warnings.append(
-                            "could not determine language for "
-                            f"{candidate.path.name!r}; "
-                            f"using {default_language.code}"
-                        )
-                sources.append(source)
-            except (MediaProbeError, SubtitleError) as error:
-                errors.append(str(error))
-
-    if errors:
-        return EmbedPlan(
-            video=video_path,
-            output=video_path,
-            output_container=video_path.suffix.casefold(),
-            options=options,
-            default_language=default_language,
-            sources=(),
-            existing_subtitle_count=0,
-            default_source_index=None,
-            warnings=tuple(warnings),
-            errors=tuple(errors),
+        return _embeds_nothing(
+            video_path,
+            options,
+            default_language,
+            warnings=warnings,
+            errors=[str(error)],
         )
 
-    if video_info is None:
-        raise AssertionError("video probe succeeded without media info")
+    if not any(
+        stream.codec_type.casefold() == "video"
+        and not stream.disposition.attached_pic
+        for stream in video_info.streams
+    ):
+        errors.append(f"{video_path.name!r} has no primary video stream")
+    sources = _probe_subtitle_sources(
+        candidates,
+        default_language,
+        warnings,
+        errors,
+    )
+    if errors:
+        return _embeds_nothing(
+            video_path,
+            options,
+            default_language,
+            warnings=warnings,
+            errors=errors,
+        )
+
     existing_subtitles = [
         stream
         for stream in video_info.streams
@@ -907,22 +994,9 @@ def build_embed_plan(
         not options.force
         and output_container in {".mp4", ".m4v"}
         and existing_subtitles
+        and (conflict := _mp4_subtitle_conflict(existing_subtitles))
     ):
-        incompatible = sorted(
-            {
-                stream.codec_name or "unknown"
-                for stream in existing_subtitles
-                if not _is_text_codec_supported_for_mp4(
-                    stream.codec_name or ""
-                )
-            }
-        )
-        if incompatible:
-            errors.append(
-                "existing subtitle codecs are incompatible with MP4 output: "
-                + ", ".join(incompatible)
-                + "; use --force or output Matroska"
-            )
+        errors.append(conflict)
 
     default_source_index, default_errors = _choose_default_source(
         sources,
@@ -931,18 +1005,9 @@ def build_embed_plan(
     )
     errors.extend(default_errors)
 
-    primary_video_codec: str | None = None
-    primary_video_output_index = 0
-    video_position = 0
-    for stream in video_info.streams:
-        if stream.codec_type.casefold() != "video":
-            continue
-        if not stream.disposition.attached_pic:
-            primary_video_codec = stream.codec_name
-            primary_video_output_index = video_position
-            break
-        video_position += 1
-
+    primary_video_codec, primary_video_output_index = _primary_video_stream(
+        video_info.streams
+    )
     return EmbedPlan(
         video=video_path,
         output=output,
@@ -960,8 +1025,6 @@ def build_embed_plan(
         primary_video_codec=primary_video_codec,
         primary_video_output_index=primary_video_output_index,
     )
-
-
 def _ffmpeg_language(language: LanguageTag | None) -> str:
     if language is None:
         return "und"
