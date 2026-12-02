@@ -27,6 +27,7 @@ from media_tool.metadata import (
     StripResult,
 )
 from media_tool.naming import (
+    RenameExecution,
     RenameOperation,
     RenamePlan,
     parse_subtitle_metadata,
@@ -251,7 +252,7 @@ class TargetFlowTests(PrepareHarness):
                 ),
                 patch(
                     "media_tool.prepare_cli.execute_rename_plan",
-                    return_value=(),
+                    return_value=RenameExecution(completed=()),
                 ),
             ):
                 status, stdout, stderr = self.run_cli(

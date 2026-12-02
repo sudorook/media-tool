@@ -17,6 +17,7 @@ from unittest.mock import patch
 from media_tool.cli import main
 from media_tool.lookup import LookupCancelled, MediaLookupError, ProviderMatch
 from media_tool.naming import (
+    RenameExecution,
     RenameExecutionError,
     RenameOperation,
     RenamePlan,
@@ -99,7 +100,7 @@ class RenameReportingTests(CliHarness):
                 ),
                 patch(
                     "media_tool.cli.execute_rename_plan",
-                    return_value=(),
+                    return_value=RenameExecution(completed=()),
                 ),
             ):
                 status, stdout, stderr = self.run_cli(
@@ -141,7 +142,7 @@ class RenameReportingTests(CliHarness):
                 ),
                 patch(
                     "media_tool.cli.execute_rename_plan",
-                    return_value=(operation,),
+                    return_value=RenameExecution(completed=(operation,)),
                 ),
             ):
                 status, stdout, stderr = self.run_cli(

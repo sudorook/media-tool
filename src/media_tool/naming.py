@@ -325,6 +325,18 @@ class PlannedDestination:
 
 
 @dataclass(frozen=True)
+class RenameExecution:
+    """What executing a plan actually did.
+
+    Mirrors ``RenameExecutionError``, which already carried both of
+    these, so the success and failure paths report the same facts.
+    """
+
+    completed: tuple[RenameOperation, ...]
+    created_directories: tuple[Path, ...] = ()
+
+
+@dataclass(frozen=True)
 class RenamePlan:
     """A validated set of moves, or the reasons there are none.
 
@@ -1827,10 +1839,14 @@ def _is_case_only_rename(source: Path, destination: Path) -> bool:
         return False
 
 
-def _create_parent_directories(
-    directory: Path,
-    created: list[Path],
-) -> None:
+def _create_parent_directories(directory: Path) -> list[Path]:
+    """Create the missing parents of ``directory`` and return them.
+
+    Returned rather than appended to a caller-supplied list: rollback
+    needs to know exactly which directories this call made, and an
+    out-parameter made that an invisible side effect.
+    """
+
     missing: list[Path] = []
     current = directory
     while not current.exists():
@@ -1838,21 +1854,27 @@ def _create_parent_directories(
         if current == current.parent:
             break
         current = current.parent
+    created: list[Path] = []
     for candidate in reversed(missing):
         try:
             candidate.mkdir()
         except FileExistsError:
             continue
         created.append(candidate)
+    return created
 
 
 def execute_rename_plan(
     plan: RenamePlan,
     *,
     create_parents: bool = False,
-    created_directories: list[Path] | None = None,
-) -> tuple[RenameOperation, ...]:
-    """Execute a validated plan, stopping on the first filesystem failure."""
+) -> RenameExecution:
+    """Execute a validated plan, stopping on the first filesystem failure.
+
+    Returns the operations completed and any parent directories created,
+    so a caller can undo both. On failure the same two are carried by
+    ``RenameExecutionError``.
+    """
 
     if plan.errors:
         raise ValueError("cannot execute a plan containing validation errors")
@@ -1862,7 +1884,7 @@ def execute_rename_plan(
         )
 
     completed: list[RenameOperation] = []
-    created = created_directories if created_directories is not None else []
+    created: list[Path] = []
     try:
         for operation in plan.operations:
             case_only = _is_case_only_rename(
@@ -1880,9 +1902,10 @@ def execute_rename_plan(
                 )
             try:
                 if create_parents:
-                    _create_parent_directories(
-                        operation.destination.parent,
-                        created,
+                    created.extend(
+                        _create_parent_directories(
+                            operation.destination.parent,
+                        )
                     )
                 if case_only:
                     # The destination resolves to this very file, so
@@ -1906,4 +1929,7 @@ def execute_rename_plan(
             created_directories=created,
         ) from error
 
-    return tuple(completed)
+    return RenameExecution(
+        completed=tuple(completed),
+        created_directories=tuple(created),
+    )

@@ -327,7 +327,7 @@ def _prepare(
             completed = (
                 organizer.execute(plan)
                 if organizer is not None
-                else execute_rename_plan(plan)
+                else execute_rename_plan(plan).completed
             )
         except RenameExecutionError as error:
             for operation in error.completed:

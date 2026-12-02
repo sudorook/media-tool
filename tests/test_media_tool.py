@@ -1684,9 +1684,10 @@ class RenameExecutionTests(unittest.TestCase):
                 errors=(),
             )
 
-            completed = execute_rename_plan(plan)
+            execution = execute_rename_plan(plan)
 
-            self.assertEqual(completed, plan.operations)
+            self.assertEqual(execution.completed, plan.operations)
+            self.assertEqual(execution.created_directories, ())
             self.assertFalse(source.exists())
             self.assertEqual(
                 destination.read_text(encoding="utf-8"), "subtitle"
@@ -1707,9 +1708,9 @@ class RenameExecutionTests(unittest.TestCase):
                 errors=(),
             )
 
-            completed = execute_rename_plan(plan, create_parents=True)
+            execution = execute_rename_plan(plan, create_parents=True)
 
-            self.assertEqual(completed, plan.operations)
+            self.assertEqual(execution.completed, plan.operations)
             self.assertEqual(
                 destination.read_text(encoding="utf-8"),
                 "subtitle",
@@ -1740,14 +1741,8 @@ class RenameExecutionTests(unittest.TestCase):
                 ),
                 errors=(),
             )
-            created: list[Path] = []
-
             with self.assertRaises(RenameExecutionError) as context:
-                execute_rename_plan(
-                    plan,
-                    create_parents=True,
-                    created_directories=created,
-                )
+                execute_rename_plan(plan, create_parents=True)
 
             error = context.exception
             self.assertEqual(error.completed, (plan.operations[0],))
@@ -1755,7 +1750,6 @@ class RenameExecutionTests(unittest.TestCase):
                 error.created_directories,
                 (root / "Organized", root / "Organized" / "Season 1"),
             )
-            self.assertEqual(created, list(error.created_directories))
             self.assertTrue(first_destination.is_file())
 
             errors = rollback_renames(
@@ -2014,9 +2008,9 @@ class CaseOnlyRenameTests(unittest.TestCase):
             errors=(),
         )
 
-        completed = execute_rename_plan(plan)
+        execution = execute_rename_plan(plan)
 
-        self.assertEqual(len(completed), 1)
+        self.assertEqual(len(execution.completed), 1)
         self.assertTrue(lower.is_file())
         self.assertEqual(lower.read_bytes(), b"video")
 

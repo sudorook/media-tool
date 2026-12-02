@@ -323,14 +323,12 @@ class FolderOrganizer:
                 rebased.append((operation, rebased_operation))
 
         try:
-            created: list[Path] = []
-            completed = execute_rename_plan(
+            execution = execute_rename_plan(
                 RenamePlan(
                     operations=tuple(operation for _, operation in rebased),
                     errors=(),
                 ),
                 create_parents=True,
-                created_directories=created,
             )
         except RenameExecutionError as error:
             self.created_directories = error.created_directories
@@ -343,13 +341,14 @@ class FolderOrganizer:
                 original_completed,
                 created_directories=error.created_directories,
             ) from error
-        self.created_directories = tuple(created)
+        self.created_directories = execution.created_directories
         original_completed = tuple(
-            original for original, _ in rebased[: len(completed)]
+            original
+            for original, _ in rebased[: len(execution.completed)]
         )
         try:
             self._remove_empty_source_directories(
-                completed,
+                execution.completed,
                 execution_root,
                 original_completed,
             )
