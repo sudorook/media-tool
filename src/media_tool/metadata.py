@@ -12,6 +12,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -475,12 +476,17 @@ def _discard_temporary_output(path: Path) -> None:
 
 
 def _image_executable() -> str:
-    for name in ("magick", "convert"):
+    # "convert" is the ImageMagick 6 name, kept as a fallback. It is
+    # skipped on Windows, where convert.exe in System32 is the
+    # filesystem conversion utility instead -- running that in place of
+    # ImageMagick would be considerably worse than reporting it missing.
+    names = ("magick",) if sys.platform == "win32" else ("magick", "convert")
+    for name in names:
         executable = shutil.which(name)
         if executable is not None:
             return executable
     raise MetadataExecutionError(
-        "ImageMagick executable not found (magick or convert)"
+        f"ImageMagick executable not found ({' or '.join(names)})"
     )
 
 

@@ -578,6 +578,41 @@ class CommandExecutionTests(unittest.TestCase):
             ):
                 _image_executable()
 
+    def test_convert_is_not_used_on_windows(self) -> None:
+        """``convert.exe`` in System32 is the filesystem converter.
+
+        Running that in place of ImageMagick would be far worse than
+        reporting the dependency missing, so the ImageMagick 6 fallback
+        name is only consulted off Windows.
+        """
+
+        queried: list[str] = []
+
+        def which(name: str) -> str | None:
+            queried.append(name)
+            return f"C:\\\\Windows\\\\System32\\\\{name}.exe"
+
+        with patch("media_tool.metadata.sys.platform", "win32"):
+            with patch("media_tool.metadata.shutil.which", side_effect=which):
+                self.assertEqual(
+                    _image_executable(),
+                    "C:\\\\Windows\\\\System32\\\\magick.exe",
+                )
+
+        self.assertEqual(queried, ["magick"])
+
+    def test_windows_reports_only_magick_as_missing(self) -> None:
+        with patch("media_tool.metadata.sys.platform", "win32"):
+            with patch(
+                "media_tool.metadata.shutil.which",
+                return_value=None,
+            ):
+                with self.assertRaisesRegex(
+                    MetadataExecutionError,
+                    r"not found \(magick\)",
+                ):
+                    _image_executable()
+
 
 class InstallTests(unittest.TestCase):
     def test_backup_path_claim_never_clobbers(self) -> None:
