@@ -1648,9 +1648,24 @@ class LookupService:
         )
 
 
-def _default_credential_path(name: str) -> Path:
+def _default_credential_path(name: str) -> Path | None:
+    """Return the fallback path for a credential, if one resolves.
+
+    ``Path.home()`` raises ``RuntimeError`` when neither ``HOME`` nor a
+    passwd entry resolves, which happens in containers and in systemd
+    units using ``ProtectHome``. There is then simply no default
+    location, which is not itself an error: the caller goes on to report
+    the credential as missing.
+    """
+
     config_home = os.environ.get("XDG_CONFIG_HOME", "").strip()
-    root = Path(config_home) if config_home else Path.home() / ".config"
+    if config_home:
+        root = Path(config_home)
+    else:
+        try:
+            root = Path.home() / ".config"
+        except RuntimeError:
+            return None
     return root / "media-tool" / name.lower().replace("_", "-")
 
 
@@ -1663,6 +1678,8 @@ def _credential_from_environment(name: str) -> str | None:
     file_path = os.environ.get(file_name, "").strip()
     if not file_path:
         path = _default_credential_path(name)
+        if path is None:
+            return None
         try:
             value = path.read_text(encoding="utf-8").strip()
         except FileNotFoundError:
@@ -1695,6 +1712,8 @@ def _optional_credential_from_environment(name: str) -> str | None:
     if file_path:
         return _credential_from_environment(name)
     path = _default_credential_path(name)
+    if path is None:
+        return None
     try:
         value = path.read_text(encoding="utf-8").strip()
     except OSError:

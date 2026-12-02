@@ -2263,15 +2263,14 @@ class ConfigurationTests(unittest.TestCase):
                 with self.assertRaisesRegex(LookupError, "credentials"):
                     create_lookup_service("movie", "tmdb")
 
-    def test_missing_home_currently_escapes_as_runtime_error(self) -> None:
-        """Pin the current behavior when no home directory resolves.
+    def test_missing_home_reports_missing_credentials(self) -> None:
+        """An unresolvable home directory must not crash the lookup.
 
         ``_default_credential_path`` calls ``Path.home()``, which raises
         ``RuntimeError`` when neither ``HOME`` nor a passwd entry
         resolves -- containers and systemd units using ``ProtectHome``
-        hit this. Nothing converts it into a ``LookupError`` yet, so this
-        test documents the leak rather than the desired behavior; tighten
-        it to ``assertRaises(LookupError)`` when that is fixed.
+        hit this. There is simply no default credential location then,
+        so the run must report missing credentials rather than traceback.
         """
 
         with patch.dict(
@@ -2283,8 +2282,49 @@ class ConfigurationTests(unittest.TestCase):
                 "media_tool.lookup.Path.home",
                 side_effect=RuntimeError("Could not determine home"),
             ):
-                with self.assertRaises(RuntimeError):
+                with self.assertRaisesRegex(LookupError, "credentials"):
                     create_lookup_service("movie", "tmdb")
+
+    def test_missing_home_still_allows_explicit_credentials(self) -> None:
+        """A credential given directly must work with no home at all."""
+
+        with patch.dict(
+            os.environ,
+            credential_env(
+                HOME=None,
+                XDG_CONFIG_HOME=None,
+                TMDB_API_KEY="direct-key",
+            ),
+            clear=True,
+        ):
+            with patch(
+                "media_tool.lookup.Path.home",
+                side_effect=RuntimeError("Could not determine home"),
+            ):
+                service = create_lookup_service("movie", "tmdb")
+
+        provider = service.provider
+        assert isinstance(provider, TmdbProvider)
+        self.assertEqual(provider.api_key, "direct-key")
+
+    def test_missing_home_allows_the_web_fallback(self) -> None:
+        with patch.dict(
+            os.environ,
+            credential_env(HOME=None, XDG_CONFIG_HOME=None),
+            clear=True,
+        ):
+            with patch(
+                "media_tool.lookup.Path.home",
+                side_effect=RuntimeError("Could not determine home"),
+            ):
+                service = create_lookup_service(
+                    "movie",
+                    "tmdb",
+                    web_fallback=True,
+                )
+
+        self.assertIsNone(service.provider)
+        self.assertIsNotNone(service.fallback)
 
     def test_factory_rejects_missing_credentials_without_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
