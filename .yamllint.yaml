@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 sudorook <daemon@nullcodon.com>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+extends: default
+
+rules:
+  # Workflow files conventionally omit the document marker, and both
+  # GitHub and Forgejo read them fine without it.
+  document-start: disable
+
+  # `on` is the required trigger key in both forges, so the YAML 1.1
+  # truthy spelling cannot be avoided here. Values are still checked.
+  truthy:
+    check-keys: false

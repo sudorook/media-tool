@@ -1,9 +1,16 @@
 {pkgs ? import <nixpkgs> {}}: let
   # The runtime dependencies, importable by a bare `python` so the test
   # suite can run straight from the working tree.
+  #
+  # Python tools belong in here rather than in `packages` below. Listed
+  # separately, pkgs.yamllint -- which is a Python application -- pulls
+  # in its own bare interpreter, that interpreter wins on PATH, and the
+  # dependencies in this env stop being importable. Same shadowing this
+  # shell was rewritten to avoid.
   python = pkgs.python3.withPackages (ps: [
     ps.charset-normalizer
     ps.pycountry
+    ps.yamllint
   ]);
 
   # Runs src/ rather than a built package, so `media-tool` in this shell
@@ -21,6 +28,8 @@ in
       pkgs.imagemagick
       pkgs.ruff
       pkgs.pyright
+      # A Go binary, so it cannot shadow the Python env.
+      pkgs.actionlint
     ];
 
     shellHook = ''

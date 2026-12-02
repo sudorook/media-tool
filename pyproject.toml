@@ -51,6 +51,7 @@ Issues = "https://github.com/sudorook/media-tool/issues"
 dev = [
     "pyright>=1.1.390",
     "ruff>=0.14",
+    "yamllint>=1.35",
 ]
 
 [project.scripts]

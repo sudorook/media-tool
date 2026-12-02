@@ -104,6 +104,19 @@ jobs:
       - name: Pyright
         run: pyright src tests
 
+      - name: Yamllint
+        run: yamllint .github .forgejo .yamllint.yaml
+
+      # The maintainer's own image, pinned, rather than a third-party
+      # wrapper action. With no arguments it checks .github/workflows
+      # only, which is what we want: the Forgejo workflow uses a
+      # self-hosted runner label and full-URL `uses` values, neither of
+      # which is in the GitHub Actions schema actionlint validates.
+      - name: Actionlint
+        uses: docker://rhysd/actionlint:1.7.12
+        with:
+          args: -color
+
   # Builds the Nix package, whose checkPhase runs the same suite. Also
   # the only job that proves package.nix still evaluates.
   nix:

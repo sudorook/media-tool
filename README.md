@@ -52,8 +52,8 @@ nix-build
 ./result/bin/media-tool --help
 ```
 
-To enter a development shell with Python, FFmpeg, ImageMagick, and Ruff
-available:
+To enter a development shell with the dependencies and the lint, type
+check, and YAML tools available:
 
 ```bash
 nix-shell
@@ -388,9 +388,10 @@ corresponding `media-tool` subcommand instead.
 ## Development
 
 `nix-shell` provides Python with the runtime dependencies, FFmpeg,
-ImageMagick, Ruff, and Pyright. In that shell `media-tool` runs the working
-tree, and `src/` comes first on `PYTHONPATH`, so the suite exercises your
-edits rather than an installed copy.
+ImageMagick, Ruff, Pyright, Yamllint, and Actionlint. In that shell
+`media-tool` runs the working tree, and `src/` comes first on
+`PYTHONPATH`, so the suite exercises your edits rather than an installed
+copy.
 
 Run the tests, the linter, and the type checker:
 
@@ -399,6 +400,17 @@ python -m unittest discover -s tests -p 'test_*.py'
 ruff check src tests
 pyright src tests
 ```
+
+Check the CI definitions too:
+
+```bash
+yamllint .github .forgejo .yamllint.yaml
+actionlint .github/workflows/*.yml
+```
+
+`actionlint` validates the GitHub Actions schema, so it is pointed at
+`.github` only. The Forgejo workflow uses a self-hosted runner label and
+full-URL `uses` values, which are Forgejo extensions it would reject.
 
 A single module, class, or test:
 

@@ -72,6 +72,11 @@ jobs:
       - name: Pyright
         run: pyright src tests
 
+      # actionlint is a Go binary rather than a wheel, so it is left to
+      # the dev shell; yamllint still catches malformed YAML here.
+      - name: Yamllint
+        run: yamllint .github .forgejo .yamllint.yaml
+
   # Builds the Nix package, whose checkPhase runs the same suite. Also
   # the only job that proves package.nix still evaluates.
   nix:
