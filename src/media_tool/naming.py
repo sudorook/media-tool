@@ -178,14 +178,7 @@ _EDITION_DISPLAY: dict[str, str] = {
     "uncut": "Uncut",
     "unrated": "Unrated",
 }
-# Release-group names that are also ordinary English words, so a TV
-# episode can genuinely be titled one of them. They are stripped from
-# movies like any other release tag, but stay in the edition category so
-# an episode title survives -- see preserve_edition_titles. They are
-# deliberately absent from _EDITION_DISPLAY: nothing here names an
-# edition of a film.
-_TITLE_LIKE_GROUP_TAGS = frozenset({"radiance", "silence"})
-_EDITION_TAGS = frozenset(_EDITION_DISPLAY) | _TITLE_LIKE_GROUP_TAGS
+_EDITION_TAGS = frozenset(_EDITION_DISPLAY)
 # Tags that say something about the upload rather than the film: release
 # group names, re-issue markers, and processing the uploader applied.
 # Stripped like any other release metadata and never surfaced.
@@ -199,8 +192,10 @@ _UPLOADER_TAGS = frozenset(
         "japanese",
         "limited",
         "proper",
+        "radiance",
         "rarbg",
         "repack",
+        "silence",
         "upscale",
     }
 )

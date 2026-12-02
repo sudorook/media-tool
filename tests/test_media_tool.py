@@ -484,14 +484,17 @@ class FilenameNormalizationTests(unittest.TestCase):
     def test_episode_titles_that_look_like_edition_tags_are_preserved(
         self,
     ) -> None:
-        # Production matcher tokens only: Silence and Radiance are edition
-        # tags in naming.py; this verifies title context preserves them.
+        # An edition word can open a real episode title, so title context
+        # has to keep it. Silence and Radiance used to be tested here as
+        # well, on the assumption that they were plausible episode
+        # titles; they are uploader names, and are dropped instead.
         cases = {
             "Show.S01E01.Extended.Family.1080p.mkv": (
                 "Show S01E01 Extended Family.mkv"
             ),
-            "Show.S01E01.Silence.1080p.mkv": "Show S01E01 Silence.mkv",
-            "Show.S01E01.Radiance.1080p.mkv": "Show S01E01 Radiance.mkv",
+            "Show.S01E01.Uncut.Diamonds.1080p.mkv": (
+                "Show S01E01 Uncut Diamonds.mkv"
+            ),
         }
         for source, expected in cases.items():
             with self.subTest(source=source):
@@ -512,6 +515,8 @@ class FilenameNormalizationTests(unittest.TestCase):
             "Show.S01E01.REPACK.1080p.mkv": "Show S01E01.mkv",
             "Show.S01E01.PROPER.720p.mkv": "Show S01E01.mkv",
             "Show.S01E01.RARBG.1080p.mkv": "Show S01E01.mkv",
+            "Show.S01E01.Radiance.1080p.mkv": "Show S01E01.mkv",
+            "Show.S01E01.Silence.1080p.mkv": "Show S01E01.mkv",
             "Show.S01E01.UPSCALE.1080p.mkv": "Show S01E01.mkv",
             "Show.S01E01.LIMITED.1080p.mkv": "Show S01E01.mkv",
         }
