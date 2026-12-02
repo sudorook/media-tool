@@ -21,7 +21,7 @@ from .metadata import (
 )
 
 
-def _parser(prog: str = "strip-metadata") -> argparse.ArgumentParser:
+def _parser(prog: str = "media-tool strip") -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=prog,
         description="Remove metadata while preserving media streams.",
@@ -46,7 +46,7 @@ def _parser(prog: str = "strip-metadata") -> argparse.ArgumentParser:
 def main(
     argv: Sequence[str] | None = None,
     *,
-    prog: str = "strip-metadata",
+    prog: str = "media-tool strip",
 ) -> int:
     arguments = _parser(prog).parse_args(argv)
     debugging.configure_debug(arguments.debug, prog)

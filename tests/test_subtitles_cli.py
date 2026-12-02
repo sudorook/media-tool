@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""End-to-end tests for the add-subtitles entry point."""
+"""End-to-end tests for the media-tool subtitles workflow."""
 
 from __future__ import annotations
 

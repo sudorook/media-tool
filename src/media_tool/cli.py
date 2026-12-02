@@ -24,7 +24,7 @@ from .rename_workflow import (
 )
 
 
-def _parser(prog: str = "vidname-cleanup") -> argparse.ArgumentParser:
+def _parser(prog: str = "media-tool rename") -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=prog,
         description="Normalize media filenames in the current directory tree.",
@@ -75,7 +75,7 @@ def _parser(prog: str = "vidname-cleanup") -> argparse.ArgumentParser:
 def main(
     argv: Sequence[str] | None = None,
     *,
-    prog: str = "vidname-cleanup",
+    prog: str = "media-tool rename",
 ) -> int:
     parser = _parser(prog)
     arguments = parser.parse_args(argv)

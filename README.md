@@ -34,8 +34,8 @@ python -m pip install .
 media-tool --help
 ```
 
-The installation creates `media-tool`, `vidname-cleanup`, `strip-metadata`, and
-`add-subtitles` in the virtual environment's `bin` directory.
+The installation creates `media-tool` in the virtual environment's `bin`
+directory.
 
 If you use `pipx`, you can install the checkout with:
 
@@ -305,7 +305,8 @@ target.
 
 ## Entry points
 
-The unified command is the normal interface:
+`media-tool` is the only installed command, and every workflow is one of
+its subcommands:
 
 ```text
 media-tool prepare
@@ -314,13 +315,9 @@ media-tool strip
 media-tool subtitles
 ```
 
-The package also installs these standalone commands:
-
-- `vidname-cleanup`: equivalent to `media-tool rename`; requires `--type`.
-- `strip-metadata`: equivalent to `media-tool strip`.
-- `add-subtitles`: equivalent to `media-tool subtitles`.
-
-There is no standalone command for `prepare`.
+Earlier versions also installed `vidname-cleanup`, `strip-metadata`, and
+`add-subtitles` as standalone commands. They have been removed; use the
+corresponding `media-tool` subcommand instead.
 
 ## License
 

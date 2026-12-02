@@ -242,7 +242,7 @@ def _embed_subtitles(
 def main(
     argv: Sequence[str] | None = None,
     *,
-    prog: str = "prepare",
+    prog: str = "media-tool prepare",
 ) -> int:
     parser = _parser(prog)
     arguments = parser.parse_args(argv)

@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Integration tests for opt-in provider lookup in vidname-cleanup."""
+"""Integration tests for opt-in provider lookup in media-tool rename."""
 
 from __future__ import annotations
 

@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Unit tests for the strip-metadata command-line interface."""
+"""Unit tests for the media-tool strip command-line interface."""
 
 from __future__ import annotations
 

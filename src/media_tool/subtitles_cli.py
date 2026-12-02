@@ -21,7 +21,7 @@ from .subtitles import (
 )
 
 
-def _parser(prog: str = "add-subtitles") -> argparse.ArgumentParser:
+def _parser(prog: str = "media-tool subtitles") -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=prog,
         description="Embed companion subtitles into a video file.",
@@ -67,7 +67,7 @@ def _parser(prog: str = "add-subtitles") -> argparse.ArgumentParser:
 def main(
     argv: Sequence[str] | None = None,
     *,
-    prog: str = "add-subtitles",
+    prog: str = "media-tool subtitles",
 ) -> int:
     arguments = _parser(prog).parse_args(argv)
     debugging.configure_debug(arguments.debug, prog)

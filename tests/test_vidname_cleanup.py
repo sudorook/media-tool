@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""End-to-end tests for the vidname-cleanup entry point."""
+"""End-to-end tests for the media-tool rename workflow."""
 
 from __future__ import annotations
 
