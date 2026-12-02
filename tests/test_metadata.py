@@ -26,13 +26,13 @@ from media_tool.metadata import (
     _image_executable,
     _install_output,
     _run_command,
-    _temporary_output_path,
     build_image_strip_command,
     build_strip_ffmpeg_command,
     build_strip_plan,
     clean_track_title,
     execute_strip_plan,
 )
+from media_tool.staging import temporary_output_path
 from media_tool.probe import (
     ChapterInfo,
     MediaInfo,
@@ -749,7 +749,7 @@ class ExecuteTests(unittest.TestCase):
             StreamPacketCount(1, "audio", "aac", 40),
         )
         patcher = patch(
-            "media_tool.metadata.count_stream_packets",
+            "media_tool.staging.count_stream_packets",
             return_value=self.packet_counts,
         )
         self.count_packets = patcher.start()
@@ -871,13 +871,13 @@ class ExecuteTests(unittest.TestCase):
             created: list[Path] = []
 
             def make_output(path: Path) -> Path:
-                temporary = _temporary_output_path(path)
+                temporary = temporary_output_path(path)
                 created.append(temporary)
                 return temporary
 
             with (
                 patch(
-                    "media_tool.metadata._temporary_output_path",
+                    "media_tool.metadata.temporary_output_path",
                     side_effect=make_output,
                 ),
                 patch(
@@ -1065,7 +1065,7 @@ class ExecuteTests(unittest.TestCase):
             source = Path(directory, "Movie.mkv")
             source.touch()
 
-            temporary = _temporary_output_path(source)
+            temporary = temporary_output_path(source)
 
             self.assertEqual(temporary.parent.parent, source.parent)
             self.assertTrue(temporary.parent.name.startswith(".media-tool-"))

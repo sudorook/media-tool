@@ -37,18 +37,20 @@ from .naming import (
     parse_subtitle_metadata,
     resolve_language,
 )
+from .staging import (
+    copied_stream_difference,
+    discard_temporary_output,
+    temporary_output_path,
+)
 from .probe import (
     MediaInfo,
     StreamInfo,
-    copied_stream_mismatch,
-    count_stream_packets,
     probe_media,
 )
 
 _VIDEO_CONTAINERS = frozenset({".avi", ".m4v", ".mkv", ".mp4"})
 _CONTAINER_CHOICES = frozenset({"m4v", "mkv", "mp4"})
 _FFMPEG_TIMEOUT_SECONDS = 3600
-_TEMPORARY_DIRECTORY_PREFIX = ".media-tool-"
 _SUBTITLE_DIRECTORIES = frozenset({"subs", "subtitles"})
 _SUBTITLE_SUFFIXES = SUBTITLE_EXTENSIONS | frozenset({".idx"})
 _TEXT_CODECS = frozenset(
@@ -1520,39 +1522,6 @@ def _create_backup_directory(directory: Path) -> Path:
         return candidate
 
 
-def _temporary_output_path(output: Path) -> Path:
-    directory = Path(
-        tempfile.mkdtemp(
-            prefix=_TEMPORARY_DIRECTORY_PREFIX,
-            dir=output.parent,
-        )
-    )
-    return directory / output.name
-
-
-def _discard_temporary_output(path: Path) -> None:
-    directory = path.parent
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
-    except OSError as error:
-        debugging.LOGGER.debug(
-            "subtitles: cannot remove temporary output %s: %s",
-            path,
-            error,
-        )
-    if directory.name.startswith(_TEMPORARY_DIRECTORY_PREFIX):
-        try:
-            directory.rmdir()
-        except OSError as error:
-            debugging.LOGGER.debug(
-                "subtitles: cannot remove temporary directory %s: %s",
-                directory,
-                error,
-            )
-
-
 def _backup_paths(
     video: Path,
     sources: Sequence[SubtitleSource],
@@ -1651,15 +1620,10 @@ def _verify_output(
     """Require the copied video/audio streams to survive the remux intact."""
 
     try:
-        detail = copied_stream_mismatch(
-            count_stream_packets(
-                plan.video,
-                timeout=_FFMPEG_TIMEOUT_SECONDS,
-            ),
-            count_stream_packets(
-                temporary_output,
-                timeout=_FFMPEG_TIMEOUT_SECONDS,
-            ),
+        detail = copied_stream_difference(
+            plan.video,
+            temporary_output,
+            timeout=_FFMPEG_TIMEOUT_SECONDS,
         )
     except MediaProbeError as error:
         raise SubtitleExecutionError(
@@ -1699,7 +1663,7 @@ def execute_embed_plan(
                 )
                 if not plan.sources and not plan.options.force:
                     return None
-                temporary_output = _temporary_output_path(plan.output)
+                temporary_output = temporary_output_path(plan.output)
                 command = build_ffmpeg_command(
                     plan,
                     prepared,
@@ -1843,7 +1807,7 @@ def execute_embed_plan(
             raise
         finally:
             if temporary_output is not None:
-                _discard_temporary_output(temporary_output)
+                discard_temporary_output(temporary_output, label="subtitles")
 
 
 __all__ = [

@@ -18,6 +18,7 @@ from typing import NamedTuple
 
 from . import debugging
 from .naming import RenameOperation
+from .staging import claim_suffixed_path
 
 _CONTENT_COMPARE_LIMIT = 8 * 1024 * 1024
 
@@ -145,21 +146,10 @@ class PrepareTransaction:
     def _ensure_directory(self) -> Path:
         if self.directory is None:
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-            base = self.anchor / f"backup_{stamp}"
-            suffix = 1
-            while True:
-                candidate = (
-                    base
-                    if suffix == 1
-                    else base.with_name(f"{base.name}-{suffix - 1:02d}")
-                )
-                try:
-                    candidate.mkdir()
-                except FileExistsError:
-                    suffix += 1
-                    continue
-                self.directory = candidate
-                break
+            self.directory = claim_suffixed_path(
+                self.anchor / f"backup_{stamp}",
+                Path.mkdir,
+            )
             debugging.LOGGER.debug(
                 "prepare transaction directory: %s",
                 self.directory,

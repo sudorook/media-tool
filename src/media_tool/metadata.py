@@ -13,7 +13,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -25,13 +24,17 @@ from .ffmpeg import (
     ffmpeg_input_args,
     ffmpeg_output_args,
 )
+from .staging import (
+    claim_suffixed_path,
+    copied_stream_difference,
+    discard_temporary_output,
+    temporary_output_path,
+)
 from .probe import (
     ChapterInfo,
     MediaInfo,
     MediaProbeError,
     StreamInfo,
-    copied_stream_mismatch,
-    count_stream_packets,
     probe_media,
 )
 
@@ -40,7 +43,6 @@ _ANALYZE_DURATION = "1G"
 _FFMPEG_TIMEOUT_SECONDS = 3600
 _IMAGE_TIMEOUT_SECONDS = 120
 _IMAGE_SUFFIXES = frozenset({".jpeg", ".jpg"})
-_TEMPORARY_DIRECTORY_PREFIX = ".media-tool-"
 _MP4_FORMATS = frozenset(
     {"3g2", "3gp", "m4a", "m4v", "mj2", "mov", "mp4"}
 )
@@ -419,60 +421,23 @@ def build_image_strip_command(
     ]
 
 
+def _create_exclusive_file(path: Path) -> None:
+    """Create ``path`` or raise FileExistsError, reserving the name."""
+
+    descriptor = os.open(
+        path,
+        os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+        0o600,
+    )
+    os.close(descriptor)
+
+
 def _claim_backup_path(source: Path) -> Path:
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    base = source.with_name(f"{source.name}_{stamp}.bak")
-    suffix = 0
-    while True:
-        candidate = (
-            base
-            if suffix == 0
-            else base.with_name(f"{base.name}-{suffix:02d}")
-        )
-        try:
-            descriptor = os.open(
-                candidate,
-                os.O_CREAT | os.O_EXCL | os.O_WRONLY,
-                0o600,
-            )
-        except FileExistsError:
-            suffix += 1
-            continue
-        os.close(descriptor)
-        return candidate
-
-
-def _temporary_output_path(source: Path) -> Path:
-    directory = Path(
-        tempfile.mkdtemp(
-            prefix=_TEMPORARY_DIRECTORY_PREFIX,
-            dir=source.parent,
-        )
+    return claim_suffixed_path(
+        source.with_name(f"{source.name}_{stamp}.bak"),
+        _create_exclusive_file,
     )
-    return directory / source.name
-
-
-def _discard_temporary_output(path: Path) -> None:
-    directory = path.parent
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
-    except OSError as error:
-        debugging.LOGGER.debug(
-            "metadata: cannot remove temporary output %s: %s",
-            path,
-            error,
-        )
-    if directory.name.startswith(_TEMPORARY_DIRECTORY_PREFIX):
-        try:
-            directory.rmdir()
-        except OSError as error:
-            debugging.LOGGER.debug(
-                "metadata: cannot remove temporary directory %s: %s",
-                directory,
-                error,
-            )
 
 
 def _image_executable() -> str:
@@ -592,19 +557,12 @@ def _verify_output(
     """Require the copied video/audio streams to survive the rewrite intact."""
 
     try:
-        detail = copied_stream_mismatch(
-            count_stream_packets(
-                plan.source,
-                probe_size=_PROBE_SIZE,
-                analyze_duration=_ANALYZE_DURATION,
-                timeout=_FFMPEG_TIMEOUT_SECONDS,
-            ),
-            count_stream_packets(
-                temporary_output,
-                probe_size=_PROBE_SIZE,
-                analyze_duration=_ANALYZE_DURATION,
-                timeout=_FFMPEG_TIMEOUT_SECONDS,
-            ),
+        detail = copied_stream_difference(
+            plan.source,
+            temporary_output,
+            probe_size=_PROBE_SIZE,
+            analyze_duration=_ANALYZE_DURATION,
+            timeout=_FFMPEG_TIMEOUT_SECONDS,
         )
     except MediaProbeError as error:
         raise MetadataExecutionError(
@@ -626,14 +584,14 @@ def execute_strip_plan(plan: StripPlan) -> StripResult:
     try:
         if plan.kind == "image":
             executable = _image_executable()
-            temporary_output = _temporary_output_path(plan.source)
+            temporary_output = temporary_output_path(plan.source)
             command = build_image_strip_command(
                 plan,
                 executable,
                 output=temporary_output,
             )
         else:
-            temporary_output = _temporary_output_path(plan.source)
+            temporary_output = temporary_output_path(plan.source)
             command = build_strip_ffmpeg_command(
                 plan,
                 output=temporary_output,
@@ -683,7 +641,7 @@ def execute_strip_plan(plan: StripPlan) -> StripResult:
         raise
     finally:
         if temporary_output is not None:
-            _discard_temporary_output(temporary_output)
+            discard_temporary_output(temporary_output, label="metadata")
 
     return StripResult(
         output=plan.source,

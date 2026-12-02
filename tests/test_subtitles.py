@@ -34,9 +34,9 @@ from media_tool.subtitles import (
     _prepare_sources,
     _create_backup_directory,
     _move_to_backup,
-    _temporary_output_path,
     _unique_backup_directory,
 )
+from media_tool.staging import temporary_output_path
 from tests.support import make_stream, temp_output
 
 
@@ -1454,7 +1454,7 @@ class ExecutionTests(unittest.TestCase):
             StreamPacketCount(1, "audio", "aac", 40),
         )
         patcher = patch(
-            "media_tool.subtitles.count_stream_packets",
+            "media_tool.staging.count_stream_packets",
             return_value=self.packet_counts,
         )
         self.count_packets = patcher.start()
@@ -1782,13 +1782,13 @@ class ExecutionTests(unittest.TestCase):
             created: list[Path] = []
 
             def make_output(path: Path) -> Path:
-                temporary = _temporary_output_path(path)
+                temporary = temporary_output_path(path)
                 created.append(temporary)
                 return temporary
 
             with (
                 patch(
-                    "media_tool.subtitles._temporary_output_path",
+                    "media_tool.subtitles.temporary_output_path",
                     side_effect=make_output,
                 ),
                 patch(
