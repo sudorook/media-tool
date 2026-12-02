@@ -26,6 +26,7 @@ from .naming import (
     RenamePlan,
     TitleMetadata,
     build_rename_plan,
+    parse_movie_edition,
 )
 from .organization import FolderOrganizer
 from .prepare import MediaTarget
@@ -36,11 +37,21 @@ from .tvshow import TvshowOrganizer, episode_context_for_path
 def movie_version_label(path: Path) -> str:
     """Probe ``path`` and render its Jellyfin version label.
 
+    The edition the release names, if any, leads the technical part, so
+    the two cuts of one film land on distinct names instead of colliding
+    on identical ones.
+
+    Both go in a single " - " label rather than one each: Jellyfin reads
+    the version name off that separator, and a name carrying two would
+    depend on whether it splits at the first or the last.
+
     Raises ``MediaProbeError`` when the file cannot be probed, which is
     what makes a movie rename depend on ffprobe being present.
     """
 
-    return format_version_label(probe_media(path))
+    technical = format_version_label(probe_media(path))
+    edition = parse_movie_edition(path.stem)
+    return f"{edition} {technical}" if edition is not None else technical
 
 
 def preview_path(path: Path, root: Path) -> str:

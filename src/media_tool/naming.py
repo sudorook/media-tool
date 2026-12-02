@@ -69,10 +69,6 @@ _PROVIDER_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _PROVIDER_SEPARATOR_RE = re.compile(r"[/\\]")
 _TOKEN_RE = re.compile(r"\[[^\]]*\]|\([^()]*\)|[^\s._\-\[\]()]+")
 _EPISODE_PREFIX_RE = re.compile(r"^S\d+E\d+(?=\s|$)", re.IGNORECASE)
-_VERSION_SUFFIX_RE = re.compile(
-    r"\s+-\s+\d+[pi](?:\s+\d+(?:\.\d+)*ch\+?)?\s*$",
-    re.IGNORECASE,
-)
 _YOUTUBE_ID_SUFFIX_RE = re.compile(r"\s*\[[A-Za-z0-9_-]{11}\]\s*$")
 _YOUTUBE_SEPARATOR = "｜"
 _YOUTUBE_DIRECTOR_RE = re.compile(r"\s+[—–]\s+.*$")
@@ -208,6 +204,24 @@ _UPLOADER_TAGS = frozenset(
         "upscale",
     }
 )
+# A Jellyfin version label: " - [<edition> ]<resolution>[ <channels>]".
+# Built from _EDITION_DISPLAY rather than spelled out, so adding an
+# edition above cannot leave this unable to recognise it -- which would
+# make the tool append a second label on a name it had already written.
+#
+# Longest alternative first, so "Extended" cannot win where "Extended
+# Cut" should. The resolution is still required: an edition on its own
+# is a title, not a label this tool wrote.
+_VERSION_SUFFIX_RE = re.compile(
+    r"\s+-\s+(?:(?:"
+    + "|".join(
+        re.escape(display)
+        for display in sorted(set(_EDITION_DISPLAY.values()), key=len, reverse=True)
+    )
+    + r")\s+)?\d+[pi](?:\s+\d+(?:\.\d+)*ch\+?)?\s*$",
+    re.IGNORECASE,
+)
+
 _STRUCTURAL_TITLE_MARKERS = frozenset(
     {"book", "chapter", "ep", "episode", "part", "vol", "volume"}
 )
@@ -675,6 +689,52 @@ def is_extra_media(filename: str) -> bool:
         )
 
     return any(key in _EXTRA_TAGS for key in keys) or in_sequence
+
+
+def parse_movie_edition(stem: str) -> str | None:
+    """Read the film edition a movie release names, if it names one.
+
+    Jellyfin tells two versions of one movie apart by the " - <version>"
+    label at the end of the filename, so an edition has to survive into
+    the name or a director's cut and a theatrical cut become the same
+    file. Returns the canonical spelling, or ``None``.
+
+    Only the film's own release counts. Re-issue markers, release-group
+    names and whatever the uploader did to the file are not editions and
+    never come back -- see _UPLOADER_TAGS.
+
+    Movies only. TV keeps its release metadata out of the title by a
+    different route, and an episode has no edition.
+    """
+
+    # Deliberately not stripped of an existing version label first: a
+    # name this tool already wrote carries its edition inside that
+    # label, and dropping the label would discard the edition with it,
+    # so a second run would quietly demote a director's cut to no
+    # edition at all. The technical part scans harmlessly -- a
+    # resolution is not an edition.
+    tokens = _tokenize(stem)
+    if not tokens:
+        return None
+
+    # Scanning starts after the year, because an edition word can open a
+    # title ("Extended Family") and there is no way to tell the two
+    # apart without that boundary. A release with no year is left alone.
+    anchors = _locate_title_anchors(stem, tokens, is_tv=False)
+    if not anchors.anchor_end:
+        return None
+
+    for index in range(anchors.anchor_end, len(tokens)):
+        tag = _release_tag_at(tokens, index)
+        if tag is None:
+            continue
+        display = _EDITION_DISPLAY.get(tag.key)
+        if display is not None:
+            # First edition wins. A name claiming two ("Special Edition
+            # Uncut") gets the one it leads with, since the label is for
+            # telling versions apart, not for cataloguing them.
+            return display
+    return None
 
 
 def strip_version_label(stem: str) -> str:

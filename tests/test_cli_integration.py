@@ -263,6 +263,28 @@ class VersionLabelIntegrationTests(CliIntegrationBase):
         with self.assertRaises(MediaProbeError):
             movie_version_label(junk)
 
+    def test_label_leads_with_the_edition_the_release_names(self) -> None:
+        cut = self.make_video("Film.2011.Directors.Cut.1080p.mkv", channels=2)
+        plain = self.make_video("Film.2011.REPACK.1080p.mkv", channels=2)
+
+        # The edition is what keeps two cuts of one film off the same
+        # name; the REPACK is uploader detail and contributes nothing.
+        self.assertEqual(
+            movie_version_label(cut), "Director's Cut 240p 2.0ch"
+        )
+        self.assertEqual(movie_version_label(plain), "240p 2.0ch")
+
+    def test_label_is_stable_when_applied_twice(self) -> None:
+        # A second rename pass must not demote the edition or append a
+        # second label; the name it already wrote has to read back.
+        already = self.make_video(
+            "Film (2011) - Director's Cut 240p 2.0ch.mkv", channels=2
+        )
+
+        self.assertEqual(
+            movie_version_label(already), "Director's Cut 240p 2.0ch"
+        )
+
 
 class ImageStripCliIntegrationTests(CliIntegrationBase):
     """Cover the JPEG branch, which shells out to ImageMagick."""

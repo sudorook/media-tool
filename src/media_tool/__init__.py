@@ -54,6 +54,7 @@ from .naming import (
     execute_rename_plan,
     is_extra_media,
     normalize_filename,
+    parse_movie_edition,
     parse_subtitle_metadata,
     portable_name_component,
     resolve_language,
@@ -153,5 +154,6 @@ __all__ = [
     "portable_name_component",
     "probe_media",
     "resolve_language",
+    "parse_movie_edition",
     "strip_version_label",
 ]

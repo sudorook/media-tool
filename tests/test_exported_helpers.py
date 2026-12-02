@@ -25,6 +25,7 @@ from media_tool.naming import (
     RenamePlan,
     classify_media,
     cleanup_title,
+    parse_movie_edition,
     strip_version_label,
 )
 from media_tool.organization import (
@@ -149,6 +150,74 @@ class ClassifyMediaTests(unittest.TestCase):
         )
 
 
+class ParseMovieEditionTests(unittest.TestCase):
+    def test_reads_the_edition_a_release_names(self) -> None:
+        cases = {
+            "Film.2011.Directors.Cut.1080p.BluRay.x264-GROUP": (
+                "Director's Cut"
+            ),
+            "Film.2011.DC.1080p": "Director's Cut",
+            "Film.2011.Extended.Edition.1080p": "Extended",
+            "Film.2011.Theatrical.Cut.720p": "Theatrical Cut",
+            "Film.2011.UNRATED.1080p": "Unrated",
+            "Film.2011.REMASTERED.1080p": "Remastered",
+            "Film.2011.Special.Edition.1080p": "Special Edition",
+            "Film.2011.Criterion.1080p": "Criterion",
+            # Order within the release metadata is not fixed.
+            "Film.2011.1080p.BluRay.Directors.Cut-GROUP": "Director's Cut",
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                self.assertEqual(parse_movie_edition(value), expected)
+
+    def test_spellings_of_one_edition_agree(self) -> None:
+        self.assertEqual(
+            parse_movie_edition("Film.2011.DC.1080p"),
+            parse_movie_edition("Film.2011.Directors.Cut.1080p"),
+        )
+
+    def test_uploader_detail_is_not_an_edition(self) -> None:
+        # The user-facing distinction: these describe the upload, not the
+        # film, so they must never reach a filename.
+        for value in (
+            "Film.2011.REPACK.1080p",
+            "Film.2011.PROPER.1080p",
+            "Film.2011.PROPER.REMUX.1080p",
+            "Film.2011.RARBG.1080p",
+            "Film.2011.UPSCALE.1080p",
+            "Film.2011.LIMITED.1080p",
+            "Film.2011.1080p.BluRay.x264-GROUP",
+        ):
+            with self.subTest(value=value):
+                self.assertIsNone(parse_movie_edition(value))
+
+    def test_an_edition_word_in_the_title_is_not_an_edition(self) -> None:
+        # Scanning starts after the year for exactly this reason.
+        for value in (
+            "Extended.Family.2011.1080p",
+            "Extended Family",
+            "Uncut.Invented.Title.2011.1080p",
+            "",
+        ):
+            with self.subTest(value=value):
+                self.assertIsNone(parse_movie_edition(value))
+
+    def test_reads_back_a_label_it_already_wrote(self) -> None:
+        # Regression: the edition lives inside the version label once
+        # written, so stripping the label before scanning lost it and a
+        # second run demoted the file to no edition at all.
+        cases = {
+            "Film (2011) - Director's Cut 1080p 2.0ch": "Director's Cut",
+            "Film (2011) - Theatrical Cut 1080p 2.0ch": "Theatrical Cut",
+            "Film (2011) - Unrated 720p": "Unrated",
+            "Film (2011) - Special Edition 2160p 7.1ch+": "Special Edition",
+            "Film (2011) - 1080p 2.0ch": None,
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                self.assertEqual(parse_movie_edition(value), expected)
+
+
 class StripVersionLabelTests(unittest.TestCase):
     def test_removes_a_trailing_version_label(self) -> None:
         cases = {
@@ -156,13 +225,24 @@ class StripVersionLabelTests(unittest.TestCase):
             "Movie (2020) - 1080p 5.1ch+": "Movie (2020)",
             "Movie (2020) - 720p": "Movie (2020)",
             "Movie (2020) - 2160p 7.1.4ch": "Movie (2020)",
+            # An edition may lead the technical part.
+            "Movie (2020) - Director's Cut 1080p 5.1ch": "Movie (2020)",
+            "Movie (2020) - Unrated 720p": "Movie (2020)",
+            "Movie (2020) - Special Edition 2160p 7.1.4ch": "Movie (2020)",
         }
         for value, expected in cases.items():
             with self.subTest(value=value):
                 self.assertEqual(strip_version_label(value), expected)
 
     def test_leaves_unlabeled_titles_untouched(self) -> None:
-        for value in ("Movie (2020)", "Movie", "Show S01E02 - Title"):
+        for value in (
+            "Movie (2020)",
+            "Movie",
+            "Show S01E02 - Title",
+            # An edition with no resolution is a title, not a label this
+            # tool wrote, so it stays.
+            "Movie (2020) - Director's Cut",
+        ):
             with self.subTest(value=value):
                 self.assertEqual(strip_version_label(value), value)
 
