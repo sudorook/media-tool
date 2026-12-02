@@ -1178,8 +1178,8 @@ def _find_json_object(
 
 
 def _movie_release_year(movie: Mapping[str, Any]) -> int | None:
-    for field in ("datePublished", "copyrightYear"):
-        year = _year(movie.get(field), "web movie year")
+    for key in ("datePublished", "copyrightYear"):
+        year = _year(movie.get(key), "web movie year")
         if year is not None:
             return year
 
@@ -1191,8 +1191,8 @@ def _movie_release_year(movie: Mapping[str, Any]) -> int | None:
     for event in events:
         if not isinstance(event, dict):
             continue
-        for field in ("startDate", "datePublished", "copyrightYear"):
-            year = _year(event.get(field), "web movie release year")
+        for key in ("startDate", "datePublished", "copyrightYear"):
+            year = _year(event.get(key), "web movie release year")
             if year is not None:
                 return year
     return None
