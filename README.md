@@ -52,12 +52,18 @@ nix-build
 ./result/bin/media-tool --help
 ```
 
-To enter a shell with the package, FFmpeg, and ImageMagick available:
+To enter a development shell with Python, FFmpeg, ImageMagick, and Ruff
+available:
 
 ```bash
 nix-shell
 media-tool --help
+python -m unittest discover -s tests -p 'test_*.py'
 ```
+
+In that shell `media-tool` runs the working tree in `src/` rather than a
+built package, so edits take effect without rebuilding. Use `nix-build`
+and `./result/bin/media-tool` to exercise the packaged version.
 
 ## Quick start
 
