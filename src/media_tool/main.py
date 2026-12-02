@@ -40,6 +40,8 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Dispatch to one workflow and return its exit status."""
+
     arguments = list(sys.argv[1:] if argv is None else argv)
     global_debug = bool(arguments and arguments[0] == "--debug")
     if global_debug:

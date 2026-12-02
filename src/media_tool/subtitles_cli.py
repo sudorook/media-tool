@@ -69,6 +69,8 @@ def main(
     *,
     prog: str = "media-tool subtitles",
 ) -> int:
+    """Run the subtitle-embedding workflow and return an exit status."""
+
     arguments = _parser(prog).parse_args(argv)
     debugging.configure_debug(arguments.debug, prog)
     debugging.set_anchor(arguments.video.parent)

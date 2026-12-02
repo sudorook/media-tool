@@ -236,6 +236,8 @@ _SPECIAL_LANGUAGE_ALIASES: dict[str, tuple[str, str | None, str | None]] = {
 
 
 class MediaKind(str, Enum):
+    """The kind of media a filename extension denotes."""
+
     VIDEO = "video"
     AUDIO = "audio"
     SUBTITLE = "subtitle"
@@ -283,6 +285,8 @@ class MediaMetadata:
 
 @dataclass(frozen=True)
 class RenameOperation:
+    """One planned move, from ``source`` to ``destination``."""
+
     source: Path
     destination: Path
 
@@ -322,6 +326,13 @@ class PlannedDestination:
 
 @dataclass(frozen=True)
 class RenamePlan:
+    """A validated set of moves, or the reasons there are none.
+
+    ``errors`` being non-empty means the plan was rejected whole:
+    ``operations`` and ``directory_operations`` are then empty, so a
+    partially valid tree is never half-renamed.
+    """
+
     operations: tuple[RenameOperation, ...]
     errors: tuple[str, ...]
     directory_operations: tuple[RenameOperation, ...] = ()
@@ -534,6 +545,14 @@ def _has_identity_anchor(value: str) -> bool:
 
 
 def is_extra_media(filename: str) -> bool:
+    """Whether a name marks a bonus feature rather than the feature.
+
+    Extras are skipped by the organizers. After a year or episode anchor
+    any extras word counts; without one the whole name must read as a
+    marker, since otherwise a title containing an ordinary word such as
+    "short" or "interview" would be discarded.
+    """
+
     tokens = _tokenize(Path(filename).stem)
     if not tokens:
         return False
@@ -592,6 +611,8 @@ def is_extra_media(filename: str) -> bool:
 
 
 def strip_version_label(stem: str) -> str:
+    """Remove a trailing " - 1080p 5.1ch" style version label."""
+
     match = _VERSION_SUFFIX_RE.search(stem)
     return stem[: match.start()] if match is not None else stem
 

@@ -48,6 +48,8 @@ def main(
     *,
     prog: str = "media-tool strip",
 ) -> int:
+    """Run the metadata-stripping workflow and return an exit status."""
+
     arguments = _parser(prog).parse_args(argv)
     debugging.configure_debug(arguments.debug, prog)
     debugging.set_anchor(arguments.input.parent)

@@ -87,6 +87,8 @@ def main(
     *,
     prog: str = "media-tool rename",
 ) -> int:
+    """Run the rename workflow and return an exit status."""
+
     parser = _parser(prog)
     arguments = parser.parse_args(argv)
     debugging.configure_debug(arguments.debug, prog)

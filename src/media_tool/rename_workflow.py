@@ -34,10 +34,22 @@ from .tvshow import TvshowOrganizer, episode_context_for_path
 
 
 def movie_version_label(path: Path) -> str:
+    """Probe ``path`` and render its Jellyfin version label.
+
+    Raises ``MediaProbeError`` when the file cannot be probed, which is
+    what makes a movie rename depend on ffprobe being present.
+    """
+
     return format_version_label(probe_media(path))
 
 
 def preview_path(path: Path, root: Path) -> str:
+    """Render ``path`` for display, relative to ``root`` where possible.
+
+    Falls back to the absolute path for anything outside the target, so
+    a plan never hides where a file is going.
+    """
+
     try:
         return path.relative_to(root).as_posix()
     except ValueError:
@@ -45,6 +57,8 @@ def preview_path(path: Path, root: Path) -> str:
 
 
 def preview_directory(path: Path, root: Path) -> str:
+    """Render a directory for display with a trailing separator."""
+
     if path == root:
         return f"{path.name}/"
     return f"{preview_path(path, root)}/"
@@ -53,6 +67,12 @@ def preview_directory(path: Path, root: Path) -> str:
 def cached_lookup(
     resolver: Callable[[str], TitleMetadata],
 ) -> Callable[[str], TitleMetadata]:
+    """Wrap a resolver so each distinct title is looked up once.
+
+    Episodes of one series share a title, so without this a season
+    would issue the same provider request per file.
+    """
+
     cache: dict[str, TitleMetadata] = {}
 
     def lookup(title: str) -> TitleMetadata:
@@ -64,6 +84,8 @@ def cached_lookup(
 
 
 def lookup_reporter() -> Callable[[str, str], None]:
+    """Build a reporter that prints each lookup only once."""
+
     reported: set[tuple[str, str]] = set()
 
     def report(filename: str, title: str) -> None:
@@ -79,6 +101,12 @@ def lookup_reporter() -> Callable[[str, str], None]:
 def select_provider_match(
     matches: tuple[ProviderMatch, ...],
 ) -> ProviderMatch:
+    """Prompt for one of several provider matches.
+
+    Raises ``LookupCancelled`` on an empty answer or end of input, so a
+    non-interactive run declines rather than guessing.
+    """
+
     print("Multiple provider matches:")
     for index, match in enumerate(matches, start=1):
         year = f" ({match.year})" if match.year is not None else ""
@@ -118,6 +146,8 @@ def lookup_service(
     *,
     web_fallback: bool,
 ) -> LookupService:
+    """Build a lookup service wired to the interactive selector."""
+
     normalized_type = "movie" if media_type == "movie" else "tv"
     normalized_provider = "tmdb" if provider_name == "tmdb" else "tvdb"
     return create_lookup_service(
@@ -132,6 +162,13 @@ def validate_lookup_arguments(
     parser: argparse.ArgumentParser,
     arguments: argparse.Namespace,
 ) -> str | None:
+    """Resolve the provider and reject contradictory lookup options.
+
+    Returns the provider to use, defaulting by media type, or ``None``
+    when lookup was not requested. Calls ``parser.error`` -- which
+    exits -- for combinations that cannot be satisfied.
+    """
+
     provider_name = arguments.provider
     if arguments.lookup and provider_name is None:
         provider_name = "tmdb" if arguments.media_type == "movie" else "tvdb"
@@ -172,6 +209,15 @@ def build_organization_plan(
     target: MediaTarget,
     provider_name: str | None,
 ) -> tuple[RenamePlan, FolderOrganizer | None] | None:
+    """Build a rename plan and the organizer that shaped it.
+
+    Selects the organizer for the media type, wires up optional provider
+    lookup, and returns the plan together with the organizer so callers
+    can present and execute directory moves. Returns ``None`` after
+    reporting to stderr when the tree cannot be scanned or a lookup
+    fails, which the CLI turns into a non-zero exit.
+    """
+
     labeler = (
         movie_version_label if arguments.media_type == "movie" else None
     )
@@ -248,6 +294,13 @@ def print_rename_plan(
     organizer: FolderOrganizer | None,
     root: Path,
 ) -> None:
+    """Print the plan for confirmation, directory moves first.
+
+    With an organizer the paths are shown relative to the target, since
+    files move between folders; without one only names change, so bare
+    names are less noisy.
+    """
+
     print("Planned renames:")
     for operation in plan.directory_operations:
         print(
@@ -267,6 +320,11 @@ def print_rename_plan(
 
 
 def confirm_rename() -> bool:
+    """Ask whether to apply the plan, declining on anything but yes.
+
+    End of input counts as no, so a piped run never renames unasked.
+    """
+
     try:
         answer = input("Rename these files? [y/N] ").strip().casefold()
     except EOFError:

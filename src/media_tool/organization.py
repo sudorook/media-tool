@@ -197,10 +197,17 @@ def existing_identity_directory(
 
 
 def is_season_directory(name: str) -> bool:
+    """Whether a directory name denotes a season, including Specials."""
+
     return _SEASON_DIRECTORY_RE.fullmatch(name) is not None
 
 
 def season_directory_number(name: str) -> int | None:
+    """Return the season a directory name denotes, or ``None``.
+
+    "Specials" is season 0, matching the layout Jellyfin expects.
+    """
+
     match = _SEASON_DIRECTORY_RE.fullmatch(name)
     if match is None:
         return None
@@ -412,6 +419,13 @@ class FolderOrganizer:
 
 
 def validate_destination_parent(directory: Path) -> None:
+    """Reject a destination whose parents are not plain directories.
+
+    Raises ``InvalidFilenameError`` for a symlink or a non-directory
+    anywhere above the destination, so a move cannot be redirected out
+    of the library through one.
+    """
+
     current = directory
     while True:
         if current.is_symlink():

@@ -29,6 +29,13 @@ class _BufferHandler(logging.Handler):
 
 
 class DebugSession:
+    """One run's debug log and preserved artifacts.
+
+    Records are buffered in memory and only written out when the run
+    fails, so a successful ``--debug`` run leaves nothing behind. The
+    directory is created lazily next to whatever the run is working on.
+    """
+
     def __init__(self, prog: str) -> None:
         self.prog = prog
         self.anchor = Path.cwd()
@@ -136,6 +143,12 @@ def _reset_logger() -> None:
 
 
 def configure_debug(enabled: bool, prog: str) -> None:
+    """Start or clear the debug session for this process.
+
+    Safe to call when debugging is off, which resets the logger and
+    discards any previous session.
+    """
+
     global _SESSION
     _reset_logger()
     _SESSION = None
@@ -149,6 +162,12 @@ def configure_debug(enabled: bool, prog: str) -> None:
 
 
 def set_anchor(path: Path) -> None:
+    """Point the debug directory at the tree being processed.
+
+    Without this it lands in the working directory, which is rarely
+    where the user is looking. Ignored when debugging is off.
+    """
+
     if _SESSION is not None:
         _SESSION.set_anchor(path)
 
@@ -159,16 +178,35 @@ def preserve_artifact(
     label: str | None = None,
     anchor: Path | None = None,
 ) -> Path | None:
+    """Move a failed output into the debug directory.
+
+    Returns where it was kept, or ``None`` when debugging is off or the
+    directory could not be created -- callers treat that as "not
+    preserved" and clean the file up themselves.
+    """
+
     if _SESSION is None:
         return None
     return _SESSION.preserve_artifact(path, label=label, anchor=anchor)
 
 
 def enabled() -> bool:
+    """Whether a debug session is active.
+
+    Consulted by code that keeps failed output for inspection instead
+    of deleting it.
+    """
+
     return _SESSION is not None
 
 
 def finish(status: int, message: str | None = None) -> None:
+    """End the session, writing the log only if the run failed.
+
+    A zero status discards everything buffered, so a successful
+    ``--debug`` run produces no directory at all.
+    """
+
     global _SESSION
     session = _SESSION
     _SESSION = None

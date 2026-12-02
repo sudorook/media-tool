@@ -254,6 +254,8 @@ def main(
     *,
     prog: str = "media-tool prepare",
 ) -> int:
+    """Run the combined prepare workflow and return an exit status."""
+
     parser = _parser(prog)
     arguments = parser.parse_args(argv)
     debugging.configure_debug(arguments.debug, prog)
