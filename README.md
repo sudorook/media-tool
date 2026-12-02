@@ -87,7 +87,8 @@ changing files.
 ### Media types
 
 - `movie`: organizes each movie into a folder named from its title and year,
-  then adds a version label based on resolution and audio channels.
+  then adds a version label based on the film edition, resolution, and audio
+  channels.
 - `tv`: renames episode files in place. Existing directory names are left alone.
 - `tvshow`: organizes episodes into show and season directories.
 
@@ -317,6 +318,32 @@ Movie (2020) [tmdbid-90011] - 1080p 5.1ch+.mkv
 
 The `+` is based on channel layouts, not languages. Several audio tracks with
 the same layout do not add it, and the label does not list every track.
+
+### Film editions
+
+When a movie filename names an edition of the film, it leads the version label.
+Jellyfin reads the text after ` - ` as the version name, so two cuts of one film
+become separate versions of one movie instead of colliding on the same name:
+
+```text
+Movie (2020)/
+  Movie (2020) - Director's Cut 1080p 5.1ch.mkv
+  Movie (2020) - Theatrical Cut 1080p 5.1ch.mkv
+  Movie (2020) - 1080p 5.1ch.mkv
+```
+
+Recognized editions are Director's Cut (also `DC`), Extended, Theatrical Cut,
+Uncut, Unrated, Special Edition, Remastered, Criterion, and BFI. Each is written
+in one canonical spelling, so `DC` and `Directors.Cut` produce the same name.
+
+Only the film's own release counts. Details describing the upload rather than
+the film -- `REPACK`, `PROPER`, `REMUX`, `UPSCALE`, `LIMITED`, and release group
+names -- are stripped and never appear in a filename.
+
+Editions apply to movies only; an episode has no edition. An edition word is
+only read after the year, so a film titled `Extended Family` keeps its title.
+Renaming is idempotent: a file already carrying an edition label reads back
+unchanged rather than gaining a second one.
 
 ## Subtitle names
 
