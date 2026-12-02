@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import inspect
 import io
 import os
 import tempfile
@@ -20,6 +21,7 @@ from unittest.mock import Mock, patch
 
 from media_tool.lookup import (
     HttpClient,
+    HttpTransport,
     LookupCancelled,
     MediaLookupError,
     LookupQuery,
@@ -2551,6 +2553,64 @@ class TvdbIdentifierTests(unittest.TestCase):
             _tvdb_identifier({"tvdb_id": None, "id": "series-222"}),
             "222",
         )
+
+
+class HttpTransportProtocolTests(unittest.TestCase):
+    """The injected transport is a protocol, not the concrete client.
+
+    Every provider takes its transport by injection and the tests supply
+    an in-memory double. Naming HttpClient in those signatures made the
+    double a type error at each call site while working perfectly at
+    runtime, which is the wrong way round.
+    """
+
+    def test_the_concrete_client_satisfies_it(self) -> None:
+        for name in ("get_text", "get_json", "post_json"):
+            with self.subTest(method=name):
+                self.assertEqual(
+                    inspect.signature(getattr(HttpClient, name)),
+                    inspect.signature(getattr(HttpTransport, name)),
+                )
+
+    def test_the_test_double_satisfies_it(self) -> None:
+        for name in ("get_text", "get_json", "post_json"):
+            with self.subTest(method=name):
+                self.assertTrue(callable(getattr(FakeHttp(), name)))
+
+    def test_an_unrelated_transport_is_accepted(self) -> None:
+        """Anything with the three methods works, with no subclassing."""
+
+        class Recording:
+            def __init__(self) -> None:
+                self.urls: list[str] = []
+
+            def get_text(self, url, *, headers=None):
+                self.urls.append(url)
+                return "{}"
+
+            def get_json(self, url, *, headers=None):
+                self.urls.append(url)
+                return {"results": []}
+
+            def post_json(self, url, payload, *, headers=None):
+                self.urls.append(url)
+                return {}
+
+        transport = Recording()
+        provider = TmdbProvider(api_key="key", http=transport)
+        query = LookupQuery(media_type="movie", title="Example", year=None)
+
+        self.assertEqual(provider.search(query), ())
+        self.assertEqual(
+            [url.split("?", 1)[0] for url in transport.urls],
+            ["https://api.themoviedb.org/3/search/movie"],
+        )
+
+    def test_the_protocol_is_exported(self) -> None:
+        import media_tool
+
+        self.assertIn("HttpTransport", media_tool.__all__)
+        self.assertIs(media_tool.HttpTransport, HttpTransport)
 
 
 if __name__ == "__main__":

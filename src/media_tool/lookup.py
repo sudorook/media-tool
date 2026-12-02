@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from .naming import TitleMetadata
 
@@ -183,6 +183,45 @@ def _safe_url(url: str) -> str:
     return urllib.parse.urlunsplit(
         (parts.scheme, netloc, parts.path, "", "")
     )
+
+
+class HttpTransport(Protocol):
+    """The HTTP surface the providers depend on.
+
+    Declared as a protocol because every provider takes its transport by
+    injection, and the tests supply an in-memory double rather than a
+    subclass. Naming the concrete ``HttpClient`` in those signatures
+    made the double a type error at every call site while working
+    perfectly at runtime.
+    """
+
+    def get_text(
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+    ) -> str:
+        """Fetch ``url`` and return the decoded body."""
+        ...
+
+    def get_json(
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+    ) -> Any:
+        """Fetch ``url`` and parse the body as JSON."""
+        ...
+
+    def post_json(
+        self,
+        url: str,
+        payload: Mapping[str, object],
+        *,
+        headers: Mapping[str, str] | None = None,
+    ) -> Any:
+        """POST ``payload`` as JSON and parse the response."""
+        ...
 
 
 class HttpClient:
@@ -453,7 +492,7 @@ class TmdbProvider(Provider):
         *,
         read_access_token: str | None = None,
         api_key: str | None = None,
-        http: HttpClient | None = None,
+        http: HttpTransport | None = None,
     ) -> None:
         self.read_access_token = read_access_token
         self.api_key = api_key
@@ -639,7 +678,7 @@ class TvdbProvider(Provider):
         api_key: str,
         pin: str | None = None,
         language: str | None = "eng",
-        http: HttpClient | None = None,
+        http: HttpTransport | None = None,
     ) -> None:
         self.api_key = api_key
         self.pin = pin
@@ -1275,7 +1314,7 @@ class PublicPageProvider(Provider):
         provider: ProviderName,
         media_type: MediaType,
         *,
-        http: HttpClient | None = None,
+        http: HttpTransport | None = None,
     ) -> None:
         if provider == "tvdb" and media_type != "tv":
             raise MediaLookupError("TVDB web fallback supports TV series only")
@@ -1728,7 +1767,7 @@ def _optional_credential_from_environment(name: str) -> str | None:
 
 
 def _tmdb_from_environment(
-    http: HttpClient | None,
+    http: HttpTransport | None,
 ) -> TmdbProvider | None:
     errors: list[str] = []
     token = key = None
@@ -1752,7 +1791,7 @@ def _tmdb_from_environment(
 
 
 def _tvdb_from_environment(
-    http: HttpClient | None,
+    http: HttpTransport | None,
 ) -> TvdbProvider | None:
     key = _credential_from_environment("TVDB_API_KEY")
     if not key:
@@ -1767,7 +1806,7 @@ def create_lookup_service(
     *,
     web_fallback: bool = False,
     selector: Selector | None = None,
-    http: HttpClient | None = None,
+    http: HttpTransport | None = None,
 ) -> LookupService:
     """Create a configured lookup service without performing network I/O."""
 
@@ -1809,6 +1848,7 @@ def create_lookup_service(
 
 __all__ = [
     "HttpClient",
+    "HttpTransport",
     "LookupCancelled",
     "LookupQuery",
     "LookupResult",

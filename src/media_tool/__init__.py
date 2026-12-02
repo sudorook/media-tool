@@ -29,6 +29,7 @@ from .naming import (
 )
 from .lookup import (
     HttpClient,
+    HttpTransport,
     LookupCancelled,
     LookupQuery,
     LookupResult,
@@ -92,6 +93,7 @@ __all__ = [
     "EmbedResult",
     "EpisodeContext",
     "HttpClient",
+    "HttpTransport",
     "InvalidFilenameError",
     "LanguageTag",
     "LookupCancelled",
