@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -1608,10 +1609,15 @@ def build_rename_plan(
         except (InvalidFilenameError, MediaProbeError) as error:
             errors.append(str(error))
             continue
-        if destination == source:
+        # Compared as text: PurePath equality folds case on Windows, so
+        # a case-only rename would be dismissed as a no-op there and the
+        # capitalisation would never be corrected.
+        if str(destination) == str(source):
             continue
 
-        if destination.exists() or destination.is_symlink():
+        if (
+            destination.exists() or destination.is_symlink()
+        ) and not _is_case_only_rename(source, destination):
             errors.append(
                 f"{source.name!r} would overwrite existing "
                 f"{destination.name!r}"
@@ -1677,6 +1683,32 @@ def build_rename_plan(
     )
 
 
+def _is_case_only_rename(source: Path, destination: Path) -> bool:
+    """Whether ``destination`` is ``source`` spelled with other case.
+
+    On a case-insensitive filesystem -- APFS and NTFS by default --
+    ``Film (2020).mkv`` resolves to the same file as
+    ``FILM (2020).mkv``, so testing ``destination.exists()`` reports the
+    source as conflicting with itself. Because any validation error
+    discards the entire plan, one capitalised filename stopped a whole
+    run from renaming anything.
+
+    Both conditions are required. The spellings must differ only by
+    case, and they must be the same file, so a genuinely different
+    ``Film (2020).mkv`` on a case-sensitive filesystem is still treated
+    as a conflict rather than silently replaced.
+    """
+
+    if str(source) == str(destination):
+        return False
+    if str(source).casefold() != str(destination).casefold():
+        return False
+    try:
+        return source.samefile(destination)
+    except OSError:
+        return False
+
+
 def _create_parent_directories(
     directory: Path,
     created: list[Path],
@@ -1715,10 +1747,14 @@ def execute_rename_plan(
     created = created_directories if created_directories is not None else []
     try:
         for operation in plan.operations:
+            case_only = _is_case_only_rename(
+                operation.source,
+                operation.destination,
+            )
             if (
                 operation.destination.exists()
                 or operation.destination.is_symlink()
-            ):
+            ) and not case_only:
                 raise RenameExecutionError(
                     f"refusing to overwrite {operation.destination.name!r}",
                     completed,
@@ -1730,7 +1766,14 @@ def execute_rename_plan(
                         operation.destination.parent,
                         created,
                     )
-                operation.source.rename(operation.destination)
+                if case_only:
+                    # The destination resolves to this very file, so
+                    # rename() would refuse it as already existing on
+                    # Windows. Replacing a file with itself is harmless
+                    # and is what corrects the stored capitalisation.
+                    os.replace(operation.source, operation.destination)
+                else:
+                    operation.source.rename(operation.destination)
             except OSError as error:
                 raise RenameExecutionError(
                     f"failed to rename {operation.source.name!r}: {error}",

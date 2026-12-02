@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,6 +26,7 @@ from media_tool import (
     resolve_language,
 )
 from media_tool.naming import (
+    _is_case_only_rename,
     PlannedDestination,
     TitleMetadata,
     is_extra_media,
@@ -1864,6 +1866,175 @@ class RenameExecutionTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "validation errors"):
             execute_rename_plan(plan)
+
+
+class CaseOnlyRenameTests(unittest.TestCase):
+    """Cover case-only renames on case-insensitive filesystems.
+
+    APFS and NTFS resolve "FILM (2020).mkv" and "Film (2020).mkv" to one
+    file, so testing the destination with exists() reported the source
+    as conflicting with itself. Because any validation error discards the
+    whole plan, one capitalised filename stopped a run renaming
+    anything.
+
+    The condition is reproduced on a case-sensitive filesystem by
+    hardlinking the two spellings, which makes them the same file
+    exactly as a case-insensitive filesystem would.
+    """
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def test_recognizes_one_file_under_two_capitalizations(self) -> None:
+        upper = self.root / "FILM (2020).mkv"
+        upper.write_bytes(b"video")
+        lower = self.root / "Film (2020).mkv"
+        os.link(upper, lower)
+
+        self.assertTrue(_is_case_only_rename(upper, lower))
+        self.assertTrue(_is_case_only_rename(lower, upper))
+
+    def test_rejects_distinct_files_differing_only_by_case(self) -> None:
+        """A case-sensitive filesystem may hold both spellings.
+
+        Replacing one with the other would destroy a real file, so this
+        must still be treated as a conflict.
+        """
+
+        upper = self.root / "FILM (2020).mkv"
+        upper.write_bytes(b"first")
+        lower = self.root / "Film (2020).mkv"
+        lower.write_bytes(b"second")
+
+        self.assertFalse(_is_case_only_rename(upper, lower))
+
+    def test_rejects_a_hardlink_alias_under_another_name(self) -> None:
+        source = self.root / "Film (2020).mkv"
+        source.write_bytes(b"video")
+        alias = self.root / "Alias.mkv"
+        os.link(source, alias)
+
+        self.assertFalse(_is_case_only_rename(source, alias))
+
+    def test_rejects_an_identical_path_and_a_missing_destination(self) -> None:
+        source = self.root / "Film (2020).mkv"
+        source.write_bytes(b"video")
+
+        self.assertFalse(_is_case_only_rename(source, source))
+        self.assertFalse(
+            _is_case_only_rename(source, self.root / "Absent.mkv")
+        )
+
+    def test_plan_does_not_report_a_case_only_rename_as_a_conflict(
+        self,
+    ) -> None:
+        upper = self.root / "FILM (2020).mkv"
+        upper.write_bytes(b"video")
+        lower = self.root / "Film (2020).mkv"
+        os.link(upper, lower)
+
+        plan = build_rename_plan(
+            self.root,
+            sources=(upper,),
+            destination_builder=lambda source, name, metadata: lower,
+        )
+
+        self.assertEqual(plan.errors, ())
+        self.assertEqual(len(plan.operations), 1)
+        self.assertEqual(plan.operations[0].destination, lower)
+
+    def test_one_case_only_rename_does_not_discard_the_whole_plan(
+        self,
+    ) -> None:
+        """The blast radius that made this worth fixing."""
+
+        upper = self.root / "FILM (2020).mkv"
+        upper.write_bytes(b"video")
+        lower = self.root / "Film (2020).mkv"
+        os.link(upper, lower)
+        other = self.root / "Other.2021.1080p.BluRay.x264-RELGROUP.mkv"
+        other.write_bytes(b"video")
+
+        def destination(source: Path, name: str, metadata: object) -> Path:
+            del metadata
+            return lower if source == upper else source.with_name(name)
+
+        plan = build_rename_plan(
+            self.root,
+            sources=(upper, other),
+            destination_builder=destination,
+        )
+
+        self.assertEqual(plan.errors, ())
+        renamed = {operation.source for operation in plan.operations}
+        self.assertIn(other, renamed)
+
+    def test_a_real_conflict_is_still_refused(self) -> None:
+        source = self.root / "Movie.2020.1080p.BluRay.x264-RELGROUP.mkv"
+        source.write_bytes(b"video")
+        occupied = self.root / "Movie (2020).mkv"
+        occupied.write_bytes(b"different file")
+
+        plan = build_rename_plan(self.root, sources=(source,))
+
+        self.assertEqual(plan.operations, ())
+        self.assertTrue(
+            any("would overwrite" in error for error in plan.errors),
+            plan.errors,
+        )
+
+    def test_executing_a_case_only_rename_succeeds_and_keeps_content(
+        self,
+    ) -> None:
+        """Execution must complete rather than refuse to overwrite.
+
+        How many directory entries remain afterwards is a property of
+        the filesystem, not of this code: a case-insensitive volume has
+        only ever had one entry, while the hardlink pair used to
+        reproduce the condition here is genuinely two. POSIX also allows
+        rename to do nothing when both names resolve to one file, so the
+        guarantee asserted is that the run completes with the content
+        intact -- not that the stored capitalisation changed.
+        """
+
+        upper = self.root / "FILM (2020).mkv"
+        upper.write_bytes(b"video")
+        lower = self.root / "Film (2020).mkv"
+        os.link(upper, lower)
+        plan = RenamePlan(
+            operations=(
+                RenameOperation(source=upper, destination=lower),
+            ),
+            errors=(),
+        )
+
+        completed = execute_rename_plan(plan)
+
+        self.assertEqual(len(completed), 1)
+        self.assertTrue(lower.is_file())
+        self.assertEqual(lower.read_bytes(), b"video")
+
+    def test_executing_a_real_conflict_still_refuses(self) -> None:
+        source = self.root / "A.mkv"
+        source.write_bytes(b"first")
+        occupied = self.root / "B.mkv"
+        occupied.write_bytes(b"second")
+        plan = RenamePlan(
+            operations=(
+                RenameOperation(source=source, destination=occupied),
+            ),
+            errors=(),
+        )
+
+        with self.assertRaisesRegex(
+            RenameExecutionError,
+            "refusing to overwrite",
+        ):
+            execute_rename_plan(plan)
+
+        self.assertEqual(occupied.read_bytes(), b"second")
 
 
 if __name__ == "__main__":
