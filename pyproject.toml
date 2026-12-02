@@ -10,9 +10,47 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSES/GPL-3.0-or-later.txt"]
+keywords = [
+    "ffmpeg",
+    "jellyfin",
+    "kodi",
+    "media",
+    "metadata",
+    "rename",
+    "subtitles",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Natural Language :: English",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Video",
+    "Topic :: Utilities",
+    "Typing :: Typed",
+]
 dependencies = [
     "charset-normalizer>=3.4",
     "pycountry>=24.6.1",
+]
+
+[project.urls]
+Homepage = "https://github.com/sudorook/media-tool"
+Source = "https://github.com/sudorook/media-tool"
+Issues = "https://github.com/sudorook/media-tool/issues"
+
+[project.optional-dependencies]
+# The tests themselves need nothing beyond the runtime dependencies and
+# FFmpeg on PATH; this is only the lint and type-check tooling.
+dev = [
+    "pyright>=1.1.390",
+    "ruff>=0.14",
 ]
 
 [project.scripts]
@@ -20,3 +58,39 @@ media-tool = "media_tool.main:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+
+[tool.ruff.lint]
+# Only rule sets the tree is already clean under, so the gate is
+# meaningful from the first run rather than a backlog. Deliberately out:
+# D (1000+ findings), ANN, TRY, EM, SIM, ARG, PL, RUF, B. B holds some
+# real ones worth adopting later -- B904 raise-without-from and B905
+# zip-without-strict in particular.
+select = [
+    "C4",   # flake8-comprehensions
+    "E",    # pycodestyle errors, including line length
+    "F",    # pyflakes
+    "I",    # import sorting
+    "ISC",  # implicit string concatenation
+    "RET",  # flake8-return
+    "UP",   # pyupgrade
+    "W",    # pycodestyle warnings
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Its subtitle fixtures are literal file content, so their line breaks
+# are data rather than formatting and cannot be rewrapped. A noqa
+# comment is impossible inside a string literal, hence the whole file.
+"tests/test_subtitles.py" = ["E501"]
+
+[tool.pyright]
+include = ["src", "tests"]
+pythonVersion = "3.10"
+# Both trees are clean at this level; raising it further is a separate
+# decision, since "strict" rejects the untyped-decorator and partially
+# unknown types that unittest.mock produces throughout the suite.
+typeCheckingMode = "standard"
+reportMissingImports = true
