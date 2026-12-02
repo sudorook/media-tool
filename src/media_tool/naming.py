@@ -951,12 +951,23 @@ def _format_youtube_marker(match: re.Match[str]) -> str:
 
 def _prepare_youtube_title(value: str) -> str:
     has_youtube_id = _YOUTUBE_ID_SUFFIX_RE.search(value) is not None
-    if _YOUTUBE_SEPARATOR not in value and not has_youtube_id:
+    has_separator = _YOUTUBE_SEPARATOR in value
+    if not has_separator and not has_youtube_id:
         return value
 
     stripped = _YOUTUBE_ID_SUFFIX_RE.sub("", value)
-    sections = [section.strip() for section in stripped.split(_YOUTUBE_SEPARATOR)]
-    base = _YOUTUBE_DIRECTOR_RE.sub("", sections[0]).strip()
+    sections = [
+        section.strip() for section in stripped.split(_YOUTUBE_SEPARATOR)
+    ]
+    # Dropping everything after an em/en dash removes the trailing
+    # "— Director Name" of a YouTube upload, but it would equally
+    # destroy a dash-separated subtitle. Only the separator identifies a
+    # name as a YouTube title; an 11-character bracket on its own is
+    # just as likely to be a release group tag of the same width.
+    base = sections[0]
+    if has_separator:
+        base = _YOUTUBE_DIRECTOR_RE.sub("", base)
+    base = base.strip()
     remainder = " ".join(section for section in sections[1:] if section)
     if not base:
         return value

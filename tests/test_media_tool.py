@@ -332,6 +332,33 @@ class FilenameNormalizationTests(unittest.TestCase):
             "Example Film (1967).mkv",
         )
 
+    def test_dash_subtitle_survives_an_eleven_character_release_tag(
+        self,
+    ) -> None:
+        """An 11-character bracket alone must not trigger YouTube rules.
+
+        The YouTube path drops everything after an em/en dash to remove a
+        trailing "- Director Name". Any bracket 11 characters wide also
+        entered that path, so a release-group tag of that width took the
+        subtitle and the year with it.
+        """
+
+        cases = {
+            "Example Road – The Second Part (2015) [ExAmPlE0101].mkv": (
+                "Example Road – The Second Part (2015).mkv"
+            ),
+            "Example Road — The Second Part (2015) [ExAmPlE0101].mkv": (
+                "Example Road — The Second Part (2015).mkv"
+            ),
+            "Example Film – The Subtitle (2019) [ExAmPlE_012].mkv": (
+                "Example Film – The Subtitle (2019).mkv"
+            ),
+        }
+
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assert_normalizes(source, expected)
+
     def test_youtube_uploader_boilerplate_is_removed(self) -> None:
         cases = {
             (
