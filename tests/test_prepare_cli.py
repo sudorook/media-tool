@@ -65,6 +65,13 @@ class FakeLookupService(_FakeLookupService):
 
 
 class PrepareHarness(unittest.TestCase):
+    def temporary_directory(self) -> str:
+        """Create a temp directory cleaned up when the test ends."""
+
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        return temporary.name
+
     def run_cli(
         self,
         root: Path,
@@ -76,17 +83,34 @@ class PrepareHarness(unittest.TestCase):
         answers: list[str] | None = None,
         strip: Callable[[Path, bool], bool | StripResult] | None = None,
         embed: Callable[[Path, object], bool | EmbedResult] | None = None,
+        actual_strip: bool = False,
         actual_embed: bool = False,
         labeler: Callable[[Path], str] | None = None,
     ) -> tuple[int, str, str]:
+        """Run the prepare CLI with the two stages optionally stubbed.
+
+        ``actual_strip`` and ``actual_embed`` opt into the real stage
+        implementations, so the real ``build_strip_plan`` /
+        ``execute_strip_plan`` wiring and the
+        ``transaction.record_generated`` branches are exercised rather
+        than replaced by a mock.
+        """
+
+        if actual_strip and strip is not None:
+            raise AssertionError("actual_strip conflicts with strip")
+        if actual_embed and embed is not None:
+            raise AssertionError("actual_embed conflicts with embed")
         with cli_io(cwd or root) as (stdout, stderr):
             with ExitStack() as stack:
-                self.strip = stack.enter_context(
-                    patch(
-                        "media_tool.prepare_cli._strip",
-                        side_effect=strip or (lambda video, keep: True),
+                if actual_strip:
+                    self.strip = None
+                else:
+                    self.strip = stack.enter_context(
+                        patch(
+                            "media_tool.prepare_cli._strip",
+                            side_effect=strip or (lambda video, keep: True),
+                        )
                     )
-                )
                 if actual_embed:
                     self.embed = None
                 else:
@@ -1425,6 +1449,51 @@ class SubtitleFlowTests(PrepareHarness):
             self.assertIn(subtitle.name, stderr.getvalue())
 
 
+class RealStripStageTests(PrepareHarness):
+    """Drive the real ``_strip`` stage through the prepare CLI.
+
+    Everywhere else in this file ``_strip`` is replaced by a mock, so the
+    real ``build_strip_plan``/``execute_strip_plan`` wiring and the
+    ``record_generated`` branch for a retained backup never run.
+    """
+
+    def test_unstrippable_input_fails_the_stage_and_restores(self) -> None:
+        """A real plan failure must roll the rename back.
+
+        ``build_strip_plan`` probes the file, so a non-media placeholder
+        fails inside the real stage rather than in a mock.
+        """
+
+        root = Path(self.temporary_directory())
+        source = root / "Show.s01e01.1080p.mkv"
+        source.write_bytes(b"not a real matroska file")
+
+        status, _, stderr = self.run_cli(
+            root,
+            ["--type", "tv"],
+            actual_strip=True,
+        )
+
+        self.assertEqual(status, 1)
+        self.assertIn("cannot prepare metadata plan", stderr)
+        # The rename is reversed, so the original name is back.
+        self.assertTrue(source.is_file(), sorted(root.iterdir()))
+        self.assertEqual(source.read_bytes(), b"not a real matroska file")
+
+    def test_actual_strip_conflicts_with_an_explicit_stub(self) -> None:
+        """The harness must not silently ignore conflicting options."""
+
+        root = Path(self.temporary_directory())
+
+        with self.assertRaisesRegex(AssertionError, "actual_strip"):
+            self.run_cli(
+                root,
+                ["--type", "tv"],
+                actual_strip=True,
+                strip=lambda video, keep: True,
+            )
+
+
 class FailureTests(PrepareHarness):
     def test_invalid_language_aborts_before_any_mutation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1478,8 +1547,12 @@ class FailureTests(PrepareHarness):
             self.assertEqual(self.embed.call_count, 1)
 
     def test_metadata_failure_reports_retained_backup(self) -> None:
-        video = Path("/tmp/Movie.mkv")
-        backup = Path("/tmp/Movie.mkv_20260101-000000.bak")
+        # Paths are symbolic here because the planner and executor are
+        # both mocked, but they still live under a managed temporary
+        # directory so a leaked mock cannot touch the real filesystem.
+        directory = Path(self.temporary_directory())
+        video = directory / "Movie.mkv"
+        backup = directory / "Movie.mkv_20260101-000000.bak"
         stderr = io.StringIO()
         strip_plan = StripPlan(
             source=video,
@@ -1505,10 +1578,11 @@ class FailureTests(PrepareHarness):
         self.assertIn("ffmpeg failed", stderr.getvalue())
 
     def test_subtitle_failure_reports_backup_directory(self) -> None:
-        video = Path("/tmp/Movie.mkv")
-        backup = Path("/tmp/backup_20260101-000000")
+        directory = Path(self.temporary_directory())
+        video = directory / "Movie.mkv"
+        backup = directory / "backup_20260101-000000"
         source = SubtitleSource(
-            path=Path("/tmp/Movie.en.srt"),
+            path=directory / "Movie.en.srt",
             index_path=None,
             language=None,
             flags=(),
