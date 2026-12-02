@@ -36,6 +36,7 @@ from .naming import (
     is_extra_media,
     parse_subtitle_metadata,
     resolve_language,
+    strip_version_label,
 )
 from .probe import (
     MediaInfo,
@@ -104,10 +105,6 @@ _IGNORED_PIECES = frozenset(
 )
 _VERSION_RE = re.compile(r"v\d+", re.IGNORECASE)
 _RESOLUTION_RE = re.compile(r"\d{3,4}[pi]", re.IGNORECASE)
-_VERSION_LABEL_RE = re.compile(
-    r"\s+-\s+\d+[pi](?:\s+\d+(?:\.\d+)*ch\+?)?\s*$",
-    re.IGNORECASE,
-)
 _SPLIT_RE = re.compile(r"[\s._()\[\]-]+")
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
 _URL_RE = re.compile(
@@ -305,11 +302,6 @@ class EmbedResult:
     command: tuple[str, ...]
 
 
-def _strip_version_label(stem: str) -> str:
-    match = _VERSION_LABEL_RE.search(stem)
-    return stem[: match.start()] if match is not None else stem
-
-
 def _resolve_language_candidate(value: str) -> LanguageTag | None:
     return resolve_language(value)
 
@@ -491,7 +483,7 @@ def discover_subtitles(
     video_path = Path(video)
     directory = video_path.parent
     entries = _directory_entries(directory)
-    bases = {video_path.stem, _strip_version_label(video_path.stem)}
+    bases = {video_path.stem, strip_version_label(video_path.stem)}
     candidates: list[SubtitleCandidate] = []
     warnings: list[str] = []
     has_primary_sibling = _has_primary_sibling_video(video_path)
