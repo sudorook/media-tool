@@ -20,12 +20,68 @@ from media_tool import (
 )
 from media_tool.probe import (
     _PROBE_ENTRIES,
-    _PROBE_TIMEOUT_SECONDS,
     StreamPacketCount,
     copied_stream_mismatch,
     count_stream_packets,
 )
 from tests.support import make_stream
+
+# Spelled out rather than imported from media_tool.probe: asserting the
+# command against the constant it is built from passes even when the
+# selector loses a field or the timeout drops to zero.
+EXPECTED_PROBE_ENTRIES = (
+    "stream=index,codec_type,codec_name,width,height,field_order,"
+    "channels,channel_layout:stream_disposition=default,attached_pic:"
+    "stream_tags=language,title,mimetype,filename:format=format_name:"
+    "chapter=start_time,end_time:chapter_tags=title"
+)
+EXPECTED_PROBE_TIMEOUT_SECONDS = 30
+
+
+class ProbeEntriesTests(unittest.TestCase):
+    """Guard the -show_entries selector against losing a field.
+
+    The selector is one hand-concatenated string spanning four implicit
+    joins. A dropped field makes ffprobe omit it, the parser reads
+    ``None``, and version labels or stream metadata silently degrade --
+    no error is raised anywhere.
+    """
+
+    @staticmethod
+    def parse(selector: str) -> dict[str, set[str]]:
+        sections: dict[str, set[str]] = {}
+        for section in selector.split(":"):
+            name, _, fields = section.partition("=")
+            sections[name] = set(filter(None, fields.split(",")))
+        return sections
+
+    def test_selector_matches_the_expected_literal(self) -> None:
+        self.assertEqual(_PROBE_ENTRIES, EXPECTED_PROBE_ENTRIES)
+
+    def test_selector_requests_every_consumed_field(self) -> None:
+        required = {
+            "stream": {
+                "index",
+                "codec_type",
+                "codec_name",
+                "width",
+                "height",
+                "field_order",
+                "channels",
+                "channel_layout",
+            },
+            "stream_disposition": {"default", "attached_pic"},
+            "stream_tags": {"language", "title", "mimetype", "filename"},
+            "format": {"format_name"},
+            "chapter": {"start_time", "end_time"},
+            "chapter_tags": {"title"},
+        }
+        sections = self.parse(_PROBE_ENTRIES)
+
+        self.assertEqual(set(sections), set(required))
+        for section, fields in required.items():
+            with self.subTest(section=section):
+                self.assertEqual(sections[section], fields)
 
 
 class ProbeMediaTests(unittest.TestCase):
@@ -80,14 +136,18 @@ class ProbeMediaTests(unittest.TestCase):
                 "-v",
                 "error",
                 "-show_entries",
-                _PROBE_ENTRIES,
+                EXPECTED_PROBE_ENTRIES,
                 "-of",
                 "json",
                 str(Path("Movie.2020.mkv").resolve()),
             ],
         )
         self.assertNotIn("shell", self.kwargs)
-        self.assertEqual(self.kwargs["timeout"], _PROBE_TIMEOUT_SECONDS)
+        self.assertEqual(
+            self.kwargs["timeout"],
+            EXPECTED_PROBE_TIMEOUT_SECONDS,
+        )
+        self.assertGreater(self.kwargs["timeout"], 0)
         self.assertEqual(self.kwargs["encoding"], "utf-8")
         self.assertEqual(self.kwargs["errors"], "replace")
         self.assertTrue(Path(self.path_argument).is_absolute())
@@ -254,7 +314,10 @@ class ProbeMediaTests(unittest.TestCase):
                 probe_media(Path("Movie.2020.mkv"))
 
     def test_rejects_timeout(self) -> None:
-        timeout = subprocess.TimeoutExpired(["ffprobe"], _PROBE_TIMEOUT_SECONDS)
+        timeout = subprocess.TimeoutExpired(
+            ["ffprobe"],
+            EXPECTED_PROBE_TIMEOUT_SECONDS,
+        )
         with patch(
             "media_tool.probe.subprocess.run",
             side_effect=timeout,

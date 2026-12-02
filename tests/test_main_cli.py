@@ -6,30 +6,56 @@
 
 from __future__ import annotations
 
+import inspect
 import io
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import Mock, patch
 
-from media_tool.cli import main as rename_main
 from media_tool.main import _COMMANDS, main
-from media_tool.metadata_cli import main as strip_main
-from media_tool.prepare_cli import main as prepare_main
-from media_tool.subtitles_cli import main as subtitles_main
+
+
+class CommandTableTests(unittest.TestCase):
+    """Check the command table against independently stated targets.
+
+    Comparing ``_COMMANDS`` to the same four imports ``main.py`` uses is
+    self-referential: it can only fail if a key is renamed, not if a
+    command is wired to the wrong module. Assert the resolved module and
+    function name instead.
+    """
+
+    EXPECTED = {
+        "prepare": ("media_tool.prepare_cli", "main"),
+        "rename": ("media_tool.cli", "main"),
+        "strip": ("media_tool.metadata_cli", "main"),
+        "subtitles": ("media_tool.subtitles_cli", "main"),
+    }
+
+    def test_every_command_resolves_to_the_right_module(self) -> None:
+        self.assertEqual(set(_COMMANDS), set(self.EXPECTED))
+        for command, (module, function) in self.EXPECTED.items():
+            with self.subTest(command=command):
+                handler = _COMMANDS[command]
+                self.assertTrue(callable(handler))
+                self.assertEqual(handler.__module__, module)
+                self.assertEqual(handler.__name__, function)
+
+    def test_handlers_accept_the_argv_and_prog_contract(self) -> None:
+        """``main`` calls every handler as ``handler(argv, prog=...)``.
+
+        ``_COMMANDS`` is typed ``Callable[..., int]``, which erases that
+        contract, so nothing else checks the four signatures agree.
+        """
+
+        for command, handler in sorted(_COMMANDS.items()):
+            with self.subTest(command=command):
+                signature = inspect.signature(handler)
+                signature.bind([], prog=f"media-tool {command}")
+                prog = signature.parameters["prog"]
+                self.assertEqual(prog.kind, prog.KEYWORD_ONLY)
 
 
 class DispatchTests(unittest.TestCase):
-    def test_command_table_uses_real_entry_points(self) -> None:
-        self.assertEqual(
-            _COMMANDS,
-            {
-                "prepare": prepare_main,
-                "rename": rename_main,
-                "strip": strip_main,
-                "subtitles": subtitles_main,
-            },
-        )
-
     def test_dispatches_prepare(self) -> None:
         handler = Mock(return_value=9)
         with patch.dict("media_tool.main._COMMANDS", {"prepare": handler}):
@@ -82,6 +108,55 @@ class DispatchTests(unittest.TestCase):
             ["--force", "Movie.mkv"],
             prog="media-tool subtitles",
         )
+
+
+class RealDispatchTests(unittest.TestCase):
+    """Dispatch into the real handlers, with nothing mocked.
+
+    Every other dispatch test replaces the handler with a ``Mock``, so
+    none of them prove that ``media-tool strip`` reaches
+    ``metadata_cli.main``. Routing ``--help`` through each subcommand
+    exercises the real call and identifies the parser that answered.
+    """
+
+    USAGE = {
+        "prepare": "usage: media-tool prepare",
+        "rename": "usage: media-tool rename",
+        "strip": "usage: media-tool strip",
+        "subtitles": "usage: media-tool subtitles",
+    }
+
+    def test_each_subcommand_reaches_its_real_parser(self) -> None:
+        for command, usage in sorted(self.USAGE.items()):
+            with self.subTest(command=command):
+                stdout = io.StringIO()
+                with redirect_stdout(stdout):
+                    with self.assertRaises(SystemExit) as raised:
+                        main([command, "--help"])
+                self.assertEqual(raised.exception.code, 0)
+                self.assertTrue(
+                    stdout.getvalue().startswith(usage),
+                    stdout.getvalue()[:120],
+                )
+
+    def test_global_debug_reaches_the_real_subcommand(self) -> None:
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            with self.assertRaises(SystemExit) as raised:
+                main(["--debug", "strip", "--help"])
+        self.assertEqual(raised.exception.code, 0)
+        self.assertTrue(
+            stdout.getvalue().startswith("usage: media-tool strip"),
+        )
+
+    def test_subcommand_argument_errors_use_the_subcommand_prog(self) -> None:
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as raised:
+                main(["rename"])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("media-tool rename", stderr.getvalue())
+        self.assertIn("--type", stderr.getvalue())
 
 
 class ArgumentTests(unittest.TestCase):
