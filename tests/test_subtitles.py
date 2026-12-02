@@ -1102,6 +1102,63 @@ class CommandTests(unittest.TestCase):
             self.assertIn("handler_name=English SDH Forced", command)
 
 
+class SrtRenumberingTests(unittest.TestCase):
+    """Cue numbers must restart at 1 and stay contiguous.
+
+    A block with no timing line is passed through untouched, so using
+    the output length as the next cue number made every following cue
+    inherit its offset.
+    """
+
+    @staticmethod
+    def block_heads(text: str) -> list[str]:
+        return [
+            block.splitlines()[0]
+            for block in text.strip().split("\n\n")
+            if block.strip()
+        ]
+
+    def test_renumbers_cues_from_one(self) -> None:
+        source = (
+            "5\n00:00:01,000 --> 00:00:02,000\nA\n\n"
+            "9\n00:00:03,000 --> 00:00:04,000\nB\n"
+        )
+
+        cleaned = clean_subtitle_text(source, ".srt")
+
+        self.assertEqual(self.block_heads(cleaned), ["1", "2"])
+
+    def test_a_leading_non_cue_block_does_not_shift_numbering(self) -> None:
+        source = (
+            "Downloaded from BestSubs.example\n\n"
+            "1\n00:00:01,000 --> 00:00:02,000\nFirst\n\n"
+            "7\n00:00:03,000 --> 00:00:04,000\nSecond\n\n"
+            "9\n00:00:05,000 --> 00:00:06,000\nThird\n"
+        )
+
+        cleaned = clean_subtitle_text(source, ".srt")
+
+        self.assertEqual(
+            self.block_heads(cleaned),
+            ["Downloaded from BestSubs.example", "1", "2", "3"],
+        )
+
+    def test_interleaved_non_cue_blocks_do_not_shift_numbering(self) -> None:
+        source = (
+            "Banner\n\n"
+            "1\n00:00:01,000 --> 00:00:02,000\nA\n\n"
+            "Mid-file note\n\n"
+            "2\n00:00:03,000 --> 00:00:04,000\nB\n"
+        )
+
+        cleaned = clean_subtitle_text(source, ".srt")
+
+        self.assertEqual(
+            self.block_heads(cleaned),
+            ["Banner", "1", "Mid-file note", "2"],
+        )
+
+
 class CleanupTests(unittest.TestCase):
     def test_decodes_utf8_bom_and_legacy_text(self) -> None:
         self.assertEqual(decode_subtitle_bytes(b"\xef\xbb\xbfHello"), "Hello")

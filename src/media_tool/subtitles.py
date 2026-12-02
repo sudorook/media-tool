@@ -1272,6 +1272,10 @@ def _clean_block(block: str, timing_re: re.Pattern[str]) -> str | None:
 def _clean_srt(text: str) -> str:
     blocks = re.split(r"\r?\n[ \t]*\r?\n", text.strip())
     cleaned: list[str] = []
+    # Counted separately from len(cleaned): a block with no timing line
+    # is passed through unnumbered, and using the output length as the
+    # cue number made every following cue inherit its offset.
+    cue_number = 0
     for block in blocks:
         block_cleaned = _clean_block(block, _SRT_TIMING_RE)
         if block_cleaned is None:
@@ -1288,11 +1292,9 @@ def _clean_srt(text: str) -> str:
         if timing_index is None:
             cleaned.append(block_cleaned)
             continue
+        cue_number += 1
         cleaned.append(
-            "\n".join(
-                [str(len(cleaned) + 1)]
-                + lines[timing_index:]
-            )
+            "\n".join([str(cue_number)] + lines[timing_index:])
         )
     return "\n\n".join(cleaned) + ("\n" if cleaned else "")
 
