@@ -14,11 +14,112 @@ import tempfile
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 from . import debugging
 from .naming import RenameOperation
 
 _CONTENT_COMPARE_LIMIT = 8 * 1024 * 1024
+
+
+class _FileIdentity(NamedTuple):
+    """Enough of a stat to notice a file was replaced or rewritten."""
+
+    device: int
+    inode: int
+    size: int
+    mtime_ns: int
+    ctime_ns: int
+
+    @classmethod
+    def of(cls, path: Path) -> _FileIdentity:
+        info = path.stat()
+        return cls(
+            info.st_dev,
+            info.st_ino,
+            info.st_size,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+        )
+
+    @property
+    def content(self) -> tuple[int, int, int, int]:
+        """The fields that change only when the bytes change.
+
+        ``ctime`` is excluded deliberately: removing a link decrements
+        the inode's link count and so bumps its ctime, and that happens
+        on the *successful* path, when a stage replaces the source path
+        and leaves the snapshot holding the last reference. Comparing
+        ctime would report every successful run as a corrupt snapshot.
+        """
+
+        return (self.device, self.inode, self.size, self.mtime_ns)
+
+
+def _fsync_directory(path: Path) -> None:
+    """Flush a directory entry so a new link survives a crash.
+
+    Attempted rather than gated on the platform: Windows cannot open a
+    directory handle this way and raises, which disables the call on its
+    own. Failing to flush is not an error -- the snapshot is still
+    present, just not guaranteed durable.
+    """
+
+    try:
+        descriptor = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError as error:
+        debugging.LOGGER.debug("cannot flush directory %s: %s", path, error)
+    finally:
+        os.close(descriptor)
+
+
+def _fsync_file(path: Path) -> None:
+    """Flush a copied file's contents to storage."""
+
+    try:
+        descriptor = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError as error:
+        debugging.LOGGER.debug("cannot flush %s: %s", path, error)
+    finally:
+        os.close(descriptor)
+
+
+def _link_or_copy(source: Path, destination: Path) -> bool:
+    """Hardlink ``source`` to ``destination``, copying if that fails.
+
+    Returns ``True`` when a link was made. A link costs no space and no
+    time, and the snapshot it produces is already durable because the
+    bytes are the caller's existing file. Whether a link is possible is
+    discovered by attempting it, which covers cross-device anchors,
+    filesystems without hardlinks such as exFAT, and network shares,
+    without having to identify any of them.
+
+    This is safe only because no stage writes into an existing source
+    inode: both executors build a temporary file and then rename or
+    ``os.replace`` it into position, so the snapshot keeps the original
+    content. ``test_snapshot_survives_a_replacing_stage`` pins that.
+    """
+
+    try:
+        os.link(source, destination)
+        return True
+    except OSError as error:
+        debugging.LOGGER.debug(
+            "cannot link %s, copying instead: %s",
+            source,
+            error,
+        )
+        shutil.copy2(source, destination)
+        _fsync_file(destination)
+        return False
 
 
 class PrepareTransaction:
@@ -38,7 +139,8 @@ class PrepareTransaction:
         self.records: list[tuple[Path, Path]] = []
         self.generated: list[Path] = []
         self._recorded_currents: set[Path] = set()
-        self._snapshot_stats: dict[Path, tuple[int, int, int, int, int]] = {}
+        self._snapshot_stats: dict[Path, _FileIdentity] = {}
+        self._backup_stats: dict[Path, _FileIdentity] = {}
 
     def _ensure_directory(self) -> Path:
         if self.directory is None:
@@ -103,21 +205,19 @@ class PrepareTransaction:
             directory = self._ensure_directory()
             destination = directory / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(current_path, destination)
-            current_stat = current_path.stat()
+            linked = _link_or_copy(current_path, destination)
+            _fsync_directory(destination.parent)
             self.records.append((destination, current_path))
             self._recorded_currents.add(current_path)
-            self._snapshot_stats[current_path] = (
-                current_stat.st_dev,
-                current_stat.st_ino,
-                current_stat.st_size,
-                current_stat.st_mtime_ns,
-                current_stat.st_ctime_ns,
+            self._snapshot_stats[current_path] = _FileIdentity.of(
+                current_path
             )
+            self._backup_stats[destination] = _FileIdentity.of(destination)
             debugging.LOGGER.debug(
-                "snapshotted %s -> %s",
+                "snapshotted %s -> %s (%s)",
                 current_path,
                 destination,
+                "link" if linked else "copy",
             )
 
     @staticmethod
@@ -166,6 +266,36 @@ class PrepareTransaction:
             return
         path.unlink()
 
+    def _snapshot_corruption(self, backup: Path) -> str | None:
+        """Describe how the snapshot changed since it was taken, if at all.
+
+        A snapshot is normally a hardlink to the original file, which
+        costs nothing and is safe because every stage replaces files
+        rather than writing into the existing inode. Should some stage
+        ever truncate or rewrite a source in place, it would reach the
+        original content through that link and the snapshot would no
+        longer hold what it promised. Restoring it would then overwrite
+        the output with the same damaged bytes while reporting success,
+        so compare against the identity recorded at snapshot time and
+        refuse instead.
+        """
+
+        expected = self._backup_stats.get(backup)
+        if expected is None:
+            return None
+        try:
+            identity = _FileIdentity.of(backup)
+        except OSError as error:
+            return f"cannot stat backup: {error}"
+        if identity.content == expected.content:
+            return None
+        return (
+            "backup no longer matches the snapshot taken at the start of "
+            f"the run (size {expected.size} -> {identity.size}, modified "
+            f"{expected.mtime_ns} -> {identity.mtime_ns}); the original "
+            "content is not recoverable from it"
+        )
+
     def _unchanged_since_snapshot(
         self,
         current: Path,
@@ -175,18 +305,12 @@ class PrepareTransaction:
         if snapshot is None:
             return False
         try:
-            current_stat = current.stat()
+            identity = _FileIdentity.of(current)
         except OSError:
             return False
-        if snapshot != (
-            current_stat.st_dev,
-            current_stat.st_ino,
-            current_stat.st_size,
-            current_stat.st_mtime_ns,
-            current_stat.st_ctime_ns,
-        ):
+        if snapshot != identity:
             return False
-        if current_stat.st_size > _CONTENT_COMPARE_LIMIT:
+        if identity.size > _CONTENT_COMPARE_LIMIT:
             return False
         try:
             return filecmp.cmp(backup, current, shallow=False)
@@ -194,31 +318,35 @@ class PrepareTransaction:
             return False
 
     @staticmethod
-    def _restore_backup(
-        backup: Path,
-        current: Path,
-        *,
-        keep_backup: bool,
-    ) -> None:
-        if not keep_backup:
-            os.replace(backup, current)
-            return
+    def _restore_backup(backup: Path, current: Path) -> None:
+        """Put the snapshot's content back, keeping the snapshot.
 
-        descriptor, temporary_name = tempfile.mkstemp(
-            prefix=f".{current.name}.",
-            suffix=".restore",
-            dir=current.parent,
+        The backup is never moved out of the snapshot directory. It used
+        to be, via ``os.replace(backup, current)``, which meant a
+        rollback that failed part way had already destroyed the only
+        copy of everything it had restored so far -- a second attempt
+        was impossible. Staging a link instead costs nothing and leaves
+        rollback safe to re-run.
+
+        The staging directory is created fresh by ``mkdtemp``, so the
+        name inside it cannot already be taken; that keeps the link
+        race-free without a retry loop.
+        """
+
+        staging = Path(
+            tempfile.mkdtemp(
+                prefix=f".{current.name}.",
+                suffix=".restore",
+                dir=current.parent,
+            )
         )
-        os.close(descriptor)
-        temporary = Path(temporary_name)
         try:
-            shutil.copy2(backup, temporary)
+            temporary = staging / current.name
+            _link_or_copy(backup, temporary)
             os.replace(temporary, current)
+            _fsync_directory(current.parent)
         finally:
-            try:
-                temporary.unlink()
-            except FileNotFoundError:
-                pass
+            shutil.rmtree(staging, ignore_errors=True)
 
     def rollback(self, *, discard: bool = True) -> list[str]:
         errors: list[str] = []
@@ -227,9 +355,18 @@ class PrepareTransaction:
                 if not (generated.exists() or generated.is_symlink()):
                     continue
                 if generated.is_dir() and not generated.is_symlink():
-                    errors.append(
-                        f"cannot remove generated directory {generated.name!r}"
-                    )
+                    # Remove it only when empty. A recorded output is
+                    # never a directory today, so this branch is
+                    # defensive, and recursively deleting a path taken
+                    # from bookkeeping is how bookkeeping bugs turn into
+                    # data loss.
+                    try:
+                        generated.rmdir()
+                    except OSError as error:
+                        errors.append(
+                            f"cannot remove generated directory "
+                            f"{generated.name!r}: {error}"
+                        )
                     continue
                 self._discard(generated, generated.name)
             except OSError as error:
@@ -244,6 +381,12 @@ class PrepareTransaction:
                         f"cannot restore {current.name!r}: backup is missing"
                     )
                     continue
+                corruption = self._snapshot_corruption(backup)
+                if corruption is not None:
+                    errors.append(
+                        f"cannot restore {current.name!r}: {corruption}"
+                    )
+                    continue
                 if self._unchanged_since_snapshot(current, backup):
                     continue
                 if debugging.enabled() and (
@@ -251,29 +394,41 @@ class PrepareTransaction:
                 ):
                     self._preserve_failed_current(current)
                 current.parent.mkdir(parents=True, exist_ok=True)
-                self._restore_backup(
-                    backup,
-                    current,
-                    keep_backup=not discard,
-                )
+                self._restore_backup(backup, current)
             except OSError as error:
                 errors.append(f"cannot restore {current.name!r}: {error}")
         if not errors and discard:
-            self.discard()
+            errors.extend(self.discard())
         return errors
 
-    def discard(self) -> None:
-        if self.directory is not None:
-            shutil.rmtree(self.directory, ignore_errors=True)
-            self.directory = None
+    def discard(self) -> list[str]:
+        """Remove the snapshot directory, reporting what went wrong.
+
+        Previously this swallowed every failure via
+        ``ignore_errors=True`` and cleared ``directory`` regardless, so
+        a snapshot left on disk was indistinguishable from a clean
+        removal and the caller told the user there was no backup to find.
+        """
+
+        if self.directory is None:
+            return []
+        try:
+            shutil.rmtree(self.directory)
+        except OSError as error:
+            return [
+                f"cannot remove backup directory {self.directory}: {error}"
+            ]
+        self.directory = None
+        return []
 
     def commit(self) -> Path | None:
         if self.directory is None:
             return None
         if self.retain:
             return self.directory
-        self.discard()
-        return None
+        for error in self.discard():
+            debugging.LOGGER.warning("%s", error)
+        return self.directory
 
 
 def _rebase_destination(

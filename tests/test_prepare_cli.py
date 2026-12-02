@@ -19,6 +19,7 @@ from unittest.mock import patch
 from media_tool import debugging
 from media_tool.lookup import LookupCancelled
 from media_tool.prepare_cli import _embed_subtitles, _strip, main
+from media_tool.prepare_transaction import PrepareTransaction
 from media_tool.metadata import (
     MetadataExecutionError,
     StripOptions,
@@ -2266,11 +2267,22 @@ class RollbackTests(PrepareHarness):
 
             def strip(video: Path, keep: bool) -> bool:
                 del keep
-                video.write_bytes(b"modified")
+                # Replace the file rather than truncating it, which is
+                # what the real strip stage does. Writing in place would
+                # reach the snapshot through its hardlink and the
+                # transaction would reject it as corrupt before the
+                # injected failure below could be reached.
+                temporary = video.with_name(f".{video.name}.stage")
+                temporary.write_bytes(b"modified")
+                os.replace(temporary, video)
                 return True
 
-            with patch(
-                "media_tool.prepare_transaction.os.replace",
+            # Patch the restore itself, not os.replace: `os` is a shared
+            # module object, so patching its attribute through any
+            # module reaches every caller -- including the stage above.
+            with patch.object(
+                PrepareTransaction,
+                "_restore_backup",
                 side_effect=OSError("injected restore failure"),
             ):
                 status, _, stderr = self.run_cli(
