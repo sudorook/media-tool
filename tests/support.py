@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from media_tool.naming import TitleMetadata
+from media_tool.naming import LanguageTag, TitleMetadata, resolve_language
 from media_tool.probe import StreamDisposition, StreamInfo
 from media_tool.subtitles import EmbedPlan, EmbedResult
 
@@ -93,6 +93,21 @@ class FakeLookupService:
         )
 
 
+def language_tag(value: str) -> LanguageTag:
+    """Resolve a language tag, failing the test if it cannot be.
+
+    ``resolve_language`` returns ``LanguageTag | None`` because an
+    unknown tag is a normal outcome in production. Tests pass codes they
+    know are valid, so threading the ``None`` through every call site
+    only hides which assertion actually failed.
+    """
+
+    resolved = resolve_language(value)
+    if resolved is None:
+        raise AssertionError(f"{value!r} did not resolve to a language")
+    return resolved
+
+
 def temp_output(target: Path) -> Path:
     """Mirror the temporary destination the executors write to.
 
@@ -169,6 +184,7 @@ __all__ = [
     "cli_io",
     "credential_env",
     "embed_result",
+    "language_tag",
     "make_stream",
     "temp_output",
 ]

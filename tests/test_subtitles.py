@@ -27,7 +27,6 @@ from media_tool import (
     decode_subtitle_bytes,
     discover_subtitles,
     execute_embed_plan,
-    resolve_language,
 )
 from media_tool.probe import StreamPacketCount
 from media_tool.subtitles import (
@@ -37,7 +36,7 @@ from media_tool.subtitles import (
     _unique_backup_directory,
 )
 from media_tool.staging import temporary_output_path
-from tests.support import make_stream, temp_output
+from tests.support import language_tag, make_stream, temp_output
 
 
 def option_value(command: list[str], option: str) -> str:
@@ -107,7 +106,7 @@ def make_source(
     return SubtitleSource(
         path=path,
         index_path=index_path,
-        language=resolve_language(language),
+        language=language_tag(language),
         flags=flags,
         codec_name=codec,
         stream_count=count,
@@ -139,7 +138,7 @@ def make_plan(
             no_default=no_default,
             default_language="eng",
         ),
-        default_language=resolve_language("eng"),
+        default_language=language_tag("eng"),
         sources=sources,
         existing_subtitle_count=existing,
         default_source_index=default_index,
@@ -174,7 +173,7 @@ class DiscoveryTests(unittest.TestCase):
 
             candidates, warnings = discover_subtitles(
                 root / "Movie.mkv",
-                default_language=resolve_language("eng"),
+                default_language=language_tag("eng"),
             )
 
             self.assertEqual(
@@ -198,7 +197,7 @@ class DiscoveryTests(unittest.TestCase):
 
                     candidates, _ = discover_subtitles(
                         video,
-                        default_language=resolve_language("eng"),
+                        default_language=language_tag("eng"),
                     )
 
                     self.assertEqual(
@@ -224,7 +223,7 @@ class DiscoveryTests(unittest.TestCase):
 
             candidates, warnings = discover_subtitles(
                 video,
-                default_language=resolve_language("eng"),
+                default_language=language_tag("eng"),
             )
 
             self.assertEqual(warnings, ())
@@ -256,7 +255,7 @@ class DiscoveryTests(unittest.TestCase):
 
             candidates, warnings = discover_subtitles(
                 video,
-                default_language=resolve_language("eng"),
+                default_language=language_tag("eng"),
                 strict_directories=False,
             )
 
@@ -292,11 +291,11 @@ class DiscoveryTests(unittest.TestCase):
 
             strict, _ = discover_subtitles(
                 video,
-                default_language=resolve_language("eng"),
+                default_language=language_tag("eng"),
             )
             legacy, _ = discover_subtitles(
                 video,
-                default_language=resolve_language("eng"),
+                default_language=language_tag("eng"),
                 strict_directories=False,
             )
 
@@ -326,7 +325,7 @@ class DiscoveryTests(unittest.TestCase):
 
             candidates, _ = discover_subtitles(
                 video,
-                default_language=resolve_language("eng"),
+                default_language=language_tag("eng"),
             )
 
             self.assertEqual(
@@ -351,7 +350,7 @@ class DiscoveryTests(unittest.TestCase):
 
             candidates, warnings = discover_subtitles(
                 video,
-                default_language=resolve_language("eng"),
+                default_language=language_tag("eng"),
             )
 
             self.assertEqual(warnings, ())
@@ -384,7 +383,7 @@ class DiscoveryTests(unittest.TestCase):
 
             candidates, _ = discover_subtitles(
                 first,
-                default_language=resolve_language("eng"),
+                default_language=language_tag("eng"),
             )
 
             self.assertEqual(candidates, ())
@@ -408,7 +407,7 @@ class DiscoveryTests(unittest.TestCase):
 
             candidates, _ = discover_subtitles(
                 video,
-                default_language=resolve_language("eng"),
+                default_language=language_tag("eng"),
             )
 
             self.assertEqual(candidates, ())
@@ -424,7 +423,7 @@ class DiscoveryTests(unittest.TestCase):
 
             candidates, warnings = discover_subtitles(
                 video,
-                default_language=resolve_language("eng"),
+                default_language=language_tag("eng"),
                 strict_directories=False,
             )
 
@@ -445,7 +444,7 @@ class DiscoveryTests(unittest.TestCase):
 
             candidates, _ = discover_subtitles(
                 video,
-                default_language=resolve_language("eng"),
+                default_language=language_tag("eng"),
             )
 
             by_name = {candidate.path.name: candidate for candidate in candidates}
@@ -460,7 +459,7 @@ class DiscoveryTests(unittest.TestCase):
 
             candidates, _ = discover_subtitles(
                 root / "Movie.mkv",
-                default_language=resolve_language("eng"),
+                default_language=language_tag("eng"),
             )
 
             self.assertEqual(candidates, ())
@@ -645,7 +644,7 @@ class PlanningTests(unittest.TestCase):
 
             candidates, discovery_warnings = discover_subtitles(
                 video,
-                default_language=resolve_language("eng"),
+                default_language=language_tag("eng"),
             )
             self.assertIsNone(candidates[0].language)
             self.assertEqual(discovery_warnings, ())

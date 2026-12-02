@@ -28,6 +28,7 @@ from media_tool import (
     resolve_language,
 )
 from media_tool.rename_workflow import portable_names_requested
+from tests.support import language_tag
 from media_tool.naming import (
     portable_name_component,
     _is_case_only_rename,
@@ -41,18 +42,18 @@ from media_tool.prepare_transaction import rollback_renames
 
 class LanguageResolutionTests(unittest.TestCase):
     def test_iso_639_1(self) -> None:
-        self.assertEqual(resolve_language("en").code, "en")
-        self.assertEqual(resolve_language("HI").code, "hi")
+        self.assertEqual(language_tag("en").code, "en")
+        self.assertEqual(language_tag("HI").code, "hi")
 
     def test_iso_639_2_and_bibliographic_codes(self) -> None:
-        self.assertEqual(resolve_language("eng").code, "en")
-        self.assertEqual(resolve_language("ger").code, "de")
-        self.assertEqual(resolve_language("fre").code, "fr")
-        self.assertEqual(resolve_language("hin").code, "hi")
+        self.assertEqual(language_tag("eng").code, "en")
+        self.assertEqual(language_tag("ger").code, "de")
+        self.assertEqual(language_tag("fre").code, "fr")
+        self.assertEqual(language_tag("hin").code, "hi")
 
     def test_language_names(self) -> None:
-        self.assertEqual(resolve_language("English").code, "en")
-        self.assertEqual(resolve_language("english").code, "en")
+        self.assertEqual(language_tag("English").code, "en")
+        self.assertEqual(language_tag("english").code, "en")
         self.assertIsNone(resolve_language("English HI"))
         aliases = {
             "Malay": "ms",
@@ -64,22 +65,22 @@ class LanguageResolutionTests(unittest.TestCase):
         }
         for name, code in aliases.items():
             with self.subTest(name=name):
-                self.assertEqual(resolve_language(name).code, code)
+                self.assertEqual(language_tag(name).code, code)
 
     def test_regional_and_script_tags(self) -> None:
-        self.assertEqual(resolve_language("pt-BR").code, "pt-BR")
-        self.assertEqual(resolve_language("EN-us").code, "en-US")
-        self.assertEqual(resolve_language("CHI(traditional)").code, "zh-Hant")
-        self.assertEqual(resolve_language("CHI (simplified)").code, "zh-Hans")
-        self.assertEqual(resolve_language("zh-Hant").code, "zh-Hant")
-        self.assertEqual(resolve_language("es-LA").code, "es-LA")
+        self.assertEqual(language_tag("pt-BR").code, "pt-BR")
+        self.assertEqual(language_tag("EN-us").code, "en-US")
+        self.assertEqual(language_tag("CHI(traditional)").code, "zh-Hant")
+        self.assertEqual(language_tag("CHI (simplified)").code, "zh-Hans")
+        self.assertEqual(language_tag("zh-Hant").code, "zh-Hant")
+        self.assertEqual(language_tag("es-LA").code, "es-LA")
 
     def test_validated_scripts_regions_and_extended_languages(self) -> None:
         self.assertIsNone(resolve_language("ara-Full"))
-        self.assertEqual(resolve_language("spa-419").code, "es-419")
-        self.assertEqual(resolve_language("zho-yue").code, "yue")
-        self.assertEqual(resolve_language("zho-cmn-hant").code, "cmn-Hant")
-        self.assertEqual(resolve_language("zho-cmn-hans").code, "cmn-Hans")
+        self.assertEqual(language_tag("spa-419").code, "es-419")
+        self.assertEqual(language_tag("zho-yue").code, "yue")
+        self.assertEqual(language_tag("zho-cmn-hant").code, "cmn-Hant")
+        self.assertEqual(language_tag("zho-cmn-hans").code, "cmn-Hans")
 
     def test_unknown_language(self) -> None:
         self.assertIsNone(resolve_language("not-a-language"))
