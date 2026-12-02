@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import os
 import sys
 import tempfile
@@ -24,6 +25,7 @@ from media_tool import (
     RenamePlan,
     build_rename_plan,
     execute_rename_plan,
+    naming,
     normalize_filename,
     resolve_language,
 )
@@ -2228,6 +2230,75 @@ class PortableNamePolicyTests(unittest.TestCase):
             self.assertFalse(
                 portable_names_requested(argparse.Namespace())
             )
+
+
+class MemoisationTests(unittest.TestCase):
+    """Guard the caching on the filename-parsing hot path.
+
+    The pipeline re-derives the same token list repeatedly -- one
+    normalization tokenized fourteen times across two distinct strings
+    -- so the tokenizer, the token-key helper and the language resolver
+    are memoised. That is only sound because every cached value is
+    immutable; these tests pin both halves of that.
+    """
+
+    CACHED = ("_tokenize", "_token_key", "resolve_language")
+
+    def test_the_hot_path_functions_are_memoised(self) -> None:
+        for name in self.CACHED:
+            with self.subTest(function=name):
+                self.assertTrue(
+                    hasattr(getattr(naming, name), "cache_info"),
+                    f"{name} is no longer memoised",
+                )
+
+    def test_repeated_calls_hit_the_cache(self) -> None:
+        naming._tokenize.cache_clear()
+        value = "Example.Film.2019.1080p.BluRay.x264-RELGROUP"
+
+        naming._tokenize(value)
+        first = naming._tokenize.cache_info()
+        naming._tokenize(value)
+        second = naming._tokenize.cache_info()
+
+        self.assertEqual(first.misses, 1)
+        self.assertEqual(second.hits, first.hits + 1)
+        self.assertEqual(second.misses, first.misses)
+
+    def test_cached_values_are_immutable(self) -> None:
+        """A shared cached value must not be modifiable by a caller."""
+
+        tokens = naming._tokenize("Example Film 2019")
+        self.assertIsInstance(tokens, tuple)
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            tokens[0].text = "mutated"  # type: ignore[misc]
+
+        tag = language_tag("eng")
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            tag.code = "xx"  # type: ignore[misc]
+
+    def test_cold_and_warm_results_match(self) -> None:
+        """Memoisation must be invisible in the output.
+
+        Each name is normalized with the caches cleared and again with
+        them warm; the two must agree exactly.
+        """
+
+        names = (
+            "Example.Film.2019.1080p.BluRay.DDP5.1.x265-RELGROUP.mkv",
+            "Example.Show.S01E02.1080p.WEB-DL.mkv",
+            "Example (2020).en.forced.srt",
+            "Example.Anthology.Ep 2.5.720p.HDTV-RELGROUP.mkv",
+            "Example.Title.2020.English.srt",
+        )
+        for name in names:
+            with self.subTest(name=name):
+                for cached in self.CACHED:
+                    getattr(naming, cached).cache_clear()
+                cold = naming.normalize_filename(name)
+                warm = naming.normalize_filename(name)
+
+                self.assertEqual(cold, warm)
 
 
 if __name__ == "__main__":

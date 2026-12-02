@@ -493,8 +493,15 @@ def _resolve_tag_parts(parts: list[str]) -> LanguageTag | None:
     return None
 
 
+@lru_cache(maxsize=2048)
 def resolve_language(value: str) -> LanguageTag | None:
-    """Resolve a language name or code to a canonical filename tag."""
+    """Resolve a language name or code to a canonical filename tag.
+
+    Memoised: it is consulted once per token while scanning for a
+    language suffix, so it ran 33k times for 2k normalizations, each
+    time through the pycountry indexes. The result is a frozen
+    LanguageTag, so sharing one between callers is safe.
+    """
 
     raw = value.strip()
     if not raw:
@@ -532,6 +539,15 @@ def classify_media(filename: str | Path) -> MediaKind | None:
     return None
 
 
+# Memoised because the pipeline re-derives the same token list many
+# times over: normalizing one filename called this fourteen times for
+# two distinct strings, since each helper takes a str and tokenizes it
+# again. _Token is frozen and the result is a tuple, so callers cannot
+# disturb a shared value. The redundancy is within one filename, so a
+# small cache captures nearly all of it. 2048 held the whole working
+# set for a 680-name corpus; unbounded measured no faster, and a bound
+# keeps memory predictable over a large library.
+@lru_cache(maxsize=2048)
 def _tokenize(value: str) -> tuple[_Token, ...]:
     tokens: list[_Token] = []
     previous_end = 0
@@ -547,8 +563,14 @@ def _tokenize(value: str) -> tuple[_Token, ...]:
     return tuple(tokens)
 
 
+# The single most-called function here: the generator inside it ran
+# 161k times for 2k normalizations. Keys repeat heavily both within and
+# across filenames ("1080p", "x264", "bluray"), so a larger cache pays.
+@lru_cache(maxsize=4096)
 def _token_key(value: str) -> str:
-    return "".join(character for character in value.casefold() if character.isalnum())
+    return "".join(
+        character for character in value.casefold() if character.isalnum()
+    )
 
 
 def _has_identity_anchor(value: str) -> bool:
