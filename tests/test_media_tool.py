@@ -503,6 +503,22 @@ class FilenameNormalizationTests(unittest.TestCase):
             is_tv=True,
         )
 
+    def test_uploader_tags_are_dropped_from_episode_titles(self) -> None:
+        # The counterpart to the test above: these are re-issue markers
+        # and release-group names that no episode would be titled, so
+        # title context is no reason to keep them. They used to survive
+        # because they shared the edition category with real editions.
+        cases = {
+            "Show.S01E01.REPACK.1080p.mkv": "Show S01E01.mkv",
+            "Show.S01E01.PROPER.720p.mkv": "Show S01E01.mkv",
+            "Show.S01E01.RARBG.1080p.mkv": "Show S01E01.mkv",
+            "Show.S01E01.UPSCALE.1080p.mkv": "Show S01E01.mkv",
+            "Show.S01E01.LIMITED.1080p.mkv": "Show S01E01.mkv",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assert_normalizes(source, expected, is_tv=True)
+
     def test_episode_first_tv_titles_use_fallback_title(self) -> None:
         normalized = normalize_filename_details(
             "S2026E09 Example Episode.mkv",

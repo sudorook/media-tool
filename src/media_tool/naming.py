@@ -162,27 +162,49 @@ _RESOLUTION_TAGS = frozenset(
     for height in ("480", "540", "576", "720", "1080", "1440", "2160", "4320")
     for suffix in ("i", "p")
 )
-_EDITION_TAGS = frozenset(
+# Editions of the film itself: a different cut, rating or master, which
+# is a genuinely different thing to watch. Jellyfin needs these in the
+# filename to tell two versions of one movie apart, so they are the only
+# release tags that survive into the output -- see parse_movie_edition.
+#
+# The canonical spelling is the value, so "DC" and "Directors.Cut" come
+# out agreeing with each other.
+_EDITION_DISPLAY: dict[str, str] = {
+    "bfi": "BFI",
+    "criterion": "Criterion",
+    "dc": "Director's Cut",
+    "directorscut": "Director's Cut",
+    "extended": "Extended",
+    "extendedcut": "Extended",
+    "remastered": "Remastered",
+    "specialedition": "Special Edition",
+    "theatricalcut": "Theatrical Cut",
+    "uncut": "Uncut",
+    "unrated": "Unrated",
+}
+# Release-group names that are also ordinary English words, so a TV
+# episode can genuinely be titled one of them. They are stripped from
+# movies like any other release tag, but stay in the edition category so
+# an episode title survives -- see preserve_edition_titles. They are
+# deliberately absent from _EDITION_DISPLAY: nothing here names an
+# edition of a film.
+_TITLE_LIKE_GROUP_TAGS = frozenset({"radiance", "silence"})
+_EDITION_TAGS = frozenset(_EDITION_DISPLAY) | _TITLE_LIKE_GROUP_TAGS
+# Tags that say something about the upload rather than the film: release
+# group names, re-issue markers, and processing the uploader applied.
+# Stripped like any other release metadata and never surfaced.
+#
+# These used to sit in _EDITION_TAGS, which meant TV episode titles kept
+# them: preserve_edition_titles skips the whole edition category, so
+# "Show.S01E02.REPACK.1080p" normalized to "Show S01E02 REPACK".
+_UPLOADER_TAGS = frozenset(
     {
-        "bfi",
-        "criterion",
         "d77",
-        "directorscut",
-        "dc",
-        "extended",
-        "extendedcut",
         "japanese",
         "limited",
         "proper",
-        "radiance",
         "rarbg",
-        "remastered",
         "repack",
-        "silence",
-        "specialedition",
-        "theatricalcut",
-        "uncut",
-        "unrated",
         "upscale",
     }
 )
@@ -194,6 +216,7 @@ _RELEASE_TAG_CATEGORIES: dict[str, str] = {
     **dict.fromkeys(_CODEC_TAGS, "codec"),
     **dict.fromkeys(_RESOLUTION_TAGS, "resolution"),
     **dict.fromkeys(_EDITION_TAGS, "edition"),
+    **dict.fromkeys(_UPLOADER_TAGS, "uploader"),
 }
 # Characters Win32 refuses anywhere in a path, and the device names it
 # reserves regardless of extension. Used only when portable naming is
