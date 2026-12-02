@@ -1605,6 +1605,22 @@ def normalize_filename(
     return normalized.name if normalized is not None else None
 
 
+def _plannable_kind(source: Path) -> MediaKind | None:
+    """Return the media kind to plan for, or ``None`` to skip the path.
+
+    Directories, dotfiles, unrecognised extensions and extras (trailers,
+    sample clips, behind-the-scenes) are all passed over. Three scans
+    needed this same test.
+    """
+
+    if not source.is_file() or source.name.startswith("."):
+        return None
+    kind = classify_media(source.name)
+    if kind is None or is_extra_media(source.name):
+        return None
+    return kind
+
+
 def _language_only_subtitle_companions(
     selected: list[Path],
     normalized_videos: dict[Path, NormalizedFilename],
@@ -1613,12 +1629,7 @@ def _language_only_subtitle_companions(
 ) -> tuple[dict[Path, NormalizedFilename], set[Path], set[Path]]:
     video_paths_by_directory: dict[Path, list[Path]] = {}
     for source in selected:
-        if (
-            not source.is_file()
-            or source.name.startswith(".")
-            or classify_media(source.name) is not MediaKind.VIDEO
-            or is_extra_media(source.name)
-        ):
+        if _plannable_kind(source) is not MediaKind.VIDEO:
             continue
         video_paths_by_directory.setdefault(source.parent, []).append(source)
 
@@ -1676,6 +1687,199 @@ def _language_only_subtitle_companions(
     return companions, ambiguous, mismatched
 
 
+@dataclass(frozen=True)
+class _Normalizer:
+    """The normalization settings for one ``build_rename_plan`` call.
+
+    Normalization happens twice -- once up front to resolve videos, so a
+    language-only subtitle can be matched to its sibling, and once per
+    source -- and both calls passed the same five settings.
+    """
+
+    labeler: Callable[[Path], str] | None
+    title_lookup: Callable[[str], str | TitleMetadata] | None
+    lookup_reporter: Callable[[str, str], None] | None
+    context_fallback: Callable[[Path], EpisodeContext] | None
+    is_tv: bool
+
+    def __call__(
+        self,
+        source: Path,
+        *,
+        label: bool = True,
+    ) -> NormalizedFilename | None:
+        """Normalize one source name. ``label`` is off for non-videos."""
+
+        return normalize_filename_details(
+            source.name,
+            version_label=(
+                self.labeler(source)
+                if label and self.labeler is not None
+                else None
+            ),
+            is_tv=self.is_tv,
+            episode_context=(
+                self.context_fallback(source)
+                if self.context_fallback is not None
+                else None
+            ),
+            title_lookup=self.title_lookup,
+            lookup_reporter=self.lookup_reporter,
+        )
+
+
+def _selected_sources(
+    directory: Path,
+    sources: Iterable[Path] | None,
+) -> list[Path]:
+    """List the paths to plan, in a stable order.
+
+    An explicit selection can span directories, so it sorts by parent
+    first to keep sibling files adjacent.
+    """
+
+    if sources is None:
+        return sorted(directory.iterdir(), key=lambda path: path.name)
+    return sorted(sources, key=lambda path: (str(path.parent), path.name))
+
+
+def _normalize_videos(
+    selected: list[Path],
+    normalizer: _Normalizer,
+) -> tuple[dict[Path, NormalizedFilename], dict[Path, str]]:
+    """Normalize the videos up front, keeping failures aside.
+
+    Subtitle companion matching needs every video's episode number
+    before any single source can be planned. Failures are held rather
+    than raised so they surface in source order with everything else.
+    """
+
+    normalized_videos: dict[Path, NormalizedFilename] = {}
+    errors: dict[Path, str] = {}
+    for source in selected:
+        if _plannable_kind(source) is not MediaKind.VIDEO:
+            continue
+        try:
+            normalized = normalizer(source)
+        except (InvalidFilenameError, MediaProbeError) as error:
+            errors[source] = str(error)
+            continue
+        if normalized is not None:
+            normalized_videos[source] = normalized
+    return normalized_videos, errors
+
+
+def _normalized_for_source(
+    source: Path,
+    kind: MediaKind,
+    *,
+    normalizer: _Normalizer,
+    normalized_videos: dict[Path, NormalizedFilename],
+    companions: tuple[dict[Path, NormalizedFilename], set[Path], set[Path]],
+) -> NormalizedFilename | None:
+    """Pick the normalized name for one source.
+
+    A language-only subtitle ("Title.en.srt") carries no episode number
+    of its own and takes its sibling video's, which is why the companion
+    resolution overrides the normalizer here.
+    """
+
+    overrides, ambiguous, mismatched = companions
+    override = overrides.get(source)
+    if override is not None:
+        return override
+    if source in mismatched:
+        raise InvalidFilenameError(
+            f"{source.name!r} does not match the sibling episode number"
+        )
+    if source in ambiguous:
+        raise InvalidFilenameError(
+            f"{source.name!r} has no unique sibling video for a "
+            "language-only subtitle"
+        )
+    normalized = normalized_videos.get(source)
+    if normalized is not None:
+        return normalized
+    return normalizer(source, label=kind is MediaKind.VIDEO)
+
+
+def _plan_destination(
+    planned: Path | PlannedDestination,
+    *,
+    directory: Path,
+    portable_names: bool,
+    directory_candidates: dict[str, RenameOperation],
+) -> Path:
+    """Resolve a planned destination, collecting any directory renames.
+
+    Directory renames are shared -- every episode of a season names the
+    same season folder -- so they accumulate keyed by source, and two
+    sources disagreeing about one folder is an error.
+    """
+
+    if not isinstance(planned, PlannedDestination):
+        return _portable_path(planned, directory, portable_names)
+
+    for directory_operation in planned.directory_operations:
+        operation = RenameOperation(
+            source=directory_operation.source,
+            destination=_portable_path(
+                directory_operation.destination,
+                directory,
+                portable_names,
+            ),
+        )
+        previous = directory_candidates.get(str(operation.source))
+        if (
+            previous is not None
+            and previous.destination != operation.destination
+        ):
+            raise InvalidFilenameError(
+                f"conflicting directory renames for {operation.source.name!r}"
+            )
+        directory_candidates[str(operation.source)] = operation
+    return _portable_path(planned.path, directory, portable_names)
+
+
+def _validate_directory_operations(
+    directory_candidates: dict[str, RenameOperation],
+    errors: list[str],
+) -> list[RenameOperation]:
+    """Keep the directory renames that can actually be carried out.
+
+    Appends to ``errors`` for a vanished source, an occupied
+    destination, or two folders mapping onto one name.
+    """
+
+    keys: dict[str, RenameOperation] = {}
+    operations: list[RenameOperation] = []
+    for operation in directory_candidates.values():
+        if not operation.source.is_dir():
+            errors.append(
+                f"directory source does not exist: {operation.source.name!r}"
+            )
+            continue
+        if operation.source == operation.destination:
+            continue
+        if operation.destination.exists() or operation.destination.is_symlink():
+            errors.append(
+                f"{operation.source.name!r} would overwrite existing "
+                f"{operation.destination.name!r}"
+            )
+            continue
+        key = str(operation.destination).casefold()
+        previous = keys.get(key)
+        if previous is not None:
+            errors.append(
+                f"{operation.source.name!r} and {previous.source.name!r} "
+                f"both map to {operation.destination.name!r}"
+            )
+            continue
+        keys[key] = operation
+        operations.append(operation)
+    return operations
+
+
 def build_rename_plan(
     directory: Path,
     *,
@@ -1693,161 +1897,68 @@ def build_rename_plan(
 ) -> RenamePlan:
     """Validate selected renames before anything is moved."""
 
+    normalizer = _Normalizer(
+        labeler=labeler,
+        title_lookup=title_lookup,
+        lookup_reporter=lookup_reporter,
+        context_fallback=context_fallback,
+        is_tv=is_tv,
+    )
+    selected = _selected_sources(directory, sources)
+    normalized_videos, normalization_errors = _normalize_videos(
+        selected,
+        normalizer,
+    )
+    companions = _language_only_subtitle_companions(
+        selected,
+        normalized_videos,
+        is_tv=is_tv,
+    )
+
     candidates: list[RenameOperation] = []
     errors: list[str] = []
     destinations: dict[str, Path] = {}
     directory_candidates: dict[str, RenameOperation] = {}
-    selected = (
-        sorted(directory.iterdir(), key=lambda path: path.name)
-        if sources is None
-        else sorted(
-            sources,
-            key=lambda path: (str(path.parent), path.name),
-        )
-    )
-
-    normalized_videos: dict[Path, NormalizedFilename] = {}
-    normalization_errors: dict[Path, str] = {}
-    for source in selected:
-        if (
-            not source.is_file()
-            or source.name.startswith(".")
-            or classify_media(source.name) is not MediaKind.VIDEO
-            or is_extra_media(source.name)
-        ):
-            continue
-        try:
-            version_label = labeler(source) if labeler is not None else None
-            normalized = normalize_filename_details(
-                source.name,
-                version_label=version_label,
-                is_tv=is_tv,
-                episode_context=(
-                    context_fallback(source)
-                    if context_fallback is not None
-                    else None
-                ),
-                title_lookup=title_lookup,
-                lookup_reporter=lookup_reporter,
-            )
-        except (InvalidFilenameError, MediaProbeError) as error:
-            normalization_errors[source] = str(error)
-            continue
-        if normalized is not None:
-            normalized_videos[source] = normalized
-
-    companion_overrides, ambiguous_companions, mismatched_companions = (
-        _language_only_subtitle_companions(
-            selected,
-            normalized_videos,
-            is_tv=is_tv,
-        )
-    )
 
     for source in selected:
-        if not source.is_file() or source.name.startswith("."):
-            continue
-
-        kind = classify_media(source.name)
+        kind = _plannable_kind(source)
         if kind is None:
             continue
-        if is_extra_media(source.name):
-            continue
-
         if source in normalization_errors:
             errors.append(normalization_errors[source])
             continue
 
         try:
-            override = companion_overrides.get(source)
-            if override is not None:
-                normalized = override
-            elif source in mismatched_companions:
-                raise InvalidFilenameError(
-                    f"{source.name!r} does not match the sibling episode "
-                    "number"
-                )
-            elif source in ambiguous_companions:
-                raise InvalidFilenameError(
-                    f"{source.name!r} has no unique sibling video for a "
-                    "language-only subtitle"
-                )
-            else:
-                normalized = normalized_videos.get(source)
-                if normalized is None:
-                    version_label = (
-                        labeler(source)
-                        if kind is MediaKind.VIDEO and labeler is not None
-                        else None
-                    )
-                    normalized = normalize_filename_details(
-                        source.name,
-                        version_label=version_label,
-                        is_tv=is_tv,
-                        episode_context=(
-                            context_fallback(source)
-                            if context_fallback is not None
-                            else None
-                        ),
-                        title_lookup=title_lookup,
-                        lookup_reporter=lookup_reporter,
-                    )
-                    if normalized is None:
-                        continue
-            planned = (
+            normalized = _normalized_for_source(
+                source,
+                kind,
+                normalizer=normalizer,
+                normalized_videos=normalized_videos,
+                companions=companions,
+            )
+            if normalized is None:
+                continue
+            destination = _plan_destination(
                 destination_builder(
                     source,
                     normalized.name,
                     normalized.metadata,
                 )
                 if destination_builder is not None
-                else source.with_name(normalized.name)
+                else source.with_name(normalized.name),
+                directory=directory,
+                portable_names=portable_names,
+                directory_candidates=directory_candidates,
             )
-            if isinstance(planned, PlannedDestination):
-                destination = _portable_path(
-                    planned.path,
-                    directory,
-                    portable_names,
-                )
-                for directory_operation in planned.directory_operations:
-                    directory_operation = RenameOperation(
-                        source=directory_operation.source,
-                        destination=_portable_path(
-                            directory_operation.destination,
-                            directory,
-                            portable_names,
-                        ),
-                    )
-                    previous_directory = directory_candidates.get(
-                        str(directory_operation.source)
-                    )
-                    if (
-                        previous_directory is not None
-                        and previous_directory.destination
-                        != directory_operation.destination
-                    ):
-                        raise InvalidFilenameError(
-                            f"conflicting directory renames for "
-                            f"{directory_operation.source.name!r}"
-                        )
-                    directory_candidates[
-                        str(directory_operation.source)
-                    ] = directory_operation
-            else:
-                destination = _portable_path(
-                    planned,
-                    directory,
-                    portable_names,
-                )
         except (InvalidFilenameError, MediaProbeError) as error:
             errors.append(str(error))
             continue
+
         # Compared as text: PurePath equality folds case on Windows, so
         # a case-only rename would be dismissed as a no-op there and the
         # capitalisation would never be corrected.
         if str(destination) == str(source):
             continue
-
         if (
             destination.exists() or destination.is_symlink()
         ) and not _is_case_only_rename(source, destination):
@@ -1856,7 +1967,6 @@ def build_rename_plan(
                 f"{destination.name!r}"
             )
             continue
-
         key = str(destination).casefold()
         previous = destinations.get(key)
         if previous is not None:
@@ -1865,44 +1975,15 @@ def build_rename_plan(
                 f"{destination.name!r}"
             )
             continue
-
         destinations[key] = source
         candidates.append(
             RenameOperation(source=source, destination=destination)
         )
 
-    directory_keys: dict[str, RenameOperation] = {}
-    directory_operations: list[RenameOperation] = []
-    for operation in directory_candidates.values():
-        if not operation.source.is_dir():
-            errors.append(
-                f"directory source does not exist: "
-                f"{operation.source.name!r}"
-            )
-            continue
-        if operation.source == operation.destination:
-            continue
-        if (
-            operation.destination.exists()
-            or operation.destination.is_symlink()
-        ):
-            errors.append(
-                f"{operation.source.name!r} would overwrite existing "
-                f"{operation.destination.name!r}"
-            )
-            continue
-        key = str(operation.destination).casefold()
-        previous_directory = directory_keys.get(key)
-        if previous_directory is not None:
-            errors.append(
-                f"{operation.source.name!r} and "
-                f"{previous_directory.source.name!r} both map to "
-                f"{operation.destination.name!r}"
-            )
-            continue
-        directory_keys[key] = operation
-        directory_operations.append(operation)
-
+    directory_operations = _validate_directory_operations(
+        directory_candidates,
+        errors,
+    )
     if errors:
         return RenamePlan(
             operations=(),
@@ -1914,8 +1995,6 @@ def build_rename_plan(
         errors=(),
         directory_operations=tuple(directory_operations),
     )
-
-
 def portable_name_component(component: str) -> str:
     """Rewrite one path component so Windows and SMB can store it.
 
