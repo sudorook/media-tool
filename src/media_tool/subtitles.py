@@ -1443,7 +1443,11 @@ def _prepare_sources(
             skipped.append(source.path.name)
             continue
         staged_path = staging_dir / f"{index}-{source.path.name}"
-        staged_path.write_text(cleaned, encoding="utf-8")
+        # newline="" disables universal-newline translation, which would
+        # otherwise rewrite every "\n" as "\r\n" on Windows and turn the
+        # cue separators the cleaners emit into blank CRLF pairs. The
+        # staged bytes must not depend on the host platform.
+        staged_path.write_text(cleaned, encoding="utf-8", newline="")
         prepared.append(
             PreparedSubtitleSource(
                 source=source,

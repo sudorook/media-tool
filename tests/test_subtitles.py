@@ -31,6 +31,7 @@ from media_tool import (
 )
 from media_tool.probe import StreamPacketCount
 from media_tool.subtitles import (
+    _prepare_sources,
     _create_backup_directory,
     _move_to_backup,
     _temporary_output_path,
@@ -2091,6 +2092,97 @@ class ExecutionTests(unittest.TestCase):
             self.assertEqual(second.args[0].name, "Movie.mkv")
             self.assertEqual(first.kwargs["timeout"], 3600)
             self.assertEqual(second.kwargs["timeout"], 3600)
+
+
+class StagedSubtitleNewlineTests(unittest.TestCase):
+    """Staged subtitle bytes must not depend on the host platform.
+
+    ``write_text`` with the default ``newline=None`` rewrites every
+    "\n" as the platform separator, so on Windows the cue separators
+    the cleaners emit would become blank CRLF pairs. This cannot be
+    reproduced on POSIX -- ``TextIOWrapper`` captures the separator when
+    CPython is built, and patching ``os.linesep`` has no effect -- so
+    the keyword is asserted directly as well as the resulting bytes.
+    """
+
+    def stage(self, body: str) -> tuple[Path, str]:
+        root = Path(self.temporary())
+        video = root / "Movie.mkv"
+        video.write_bytes(b"video")
+        subtitle = root / "Movie.en.srt"
+        subtitle.write_text(body, encoding="utf-8", newline="")
+        source = make_source(subtitle)
+        plan = make_plan(
+            root,
+            (source,),
+            output=video,
+            existing=0,
+            default_index=0,
+        )
+        staging = root / "staging"
+        staging.mkdir()
+        _, prepared = _prepare_sources(plan, staging)
+        self.assertEqual(len(prepared), 1)
+        staged = prepared[0].input_path
+        return staged, staged.read_text(encoding="utf-8", newline="")
+
+    def temporary(self) -> str:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return directory.name
+
+    def test_staged_bytes_contain_no_carriage_returns(self) -> None:
+        staged, text = self.stage(
+            "1\n00:00:01,000 --> 00:00:02,000\nFirst\n\n"
+            "2\n00:00:03,000 --> 00:00:04,000\nSecond\n"
+        )
+
+        raw = staged.read_bytes()
+
+        self.assertNotIn(b"\r", raw)
+        self.assertEqual(raw, text.encode("utf-8"))
+
+    def test_crlf_input_is_normalized_not_doubled(self) -> None:
+        staged, _ = self.stage(
+            "1\r\n00:00:01,000 --> 00:00:02,000\r\nFirst\r\n\r\n"
+            "2\r\n00:00:03,000 --> 00:00:04,000\r\nSecond\r\n"
+        )
+
+        self.assertNotIn(b"\r", staged.read_bytes())
+
+    def test_staging_disables_newline_translation(self) -> None:
+        """Pin the keyword, since POSIX cannot observe its absence."""
+
+        root = Path(self.temporary())
+        video = root / "Movie.mkv"
+        video.write_bytes(b"video")
+        subtitle = root / "Movie.en.srt"
+        subtitle.write_text(
+            "1\n00:00:01,000 --> 00:00:02,000\nHi\n",
+            encoding="utf-8",
+            newline="",
+        )
+        plan = make_plan(
+            root,
+            (make_source(subtitle),),
+            output=video,
+            existing=0,
+            default_index=0,
+        )
+        staging = root / "staging"
+        staging.mkdir()
+        recorded: list[object] = []
+        real = Path.write_text
+
+        def spy(self, data, encoding=None, errors=None, newline=None):  # type: ignore[no-untyped-def]
+            if self.parent == staging:
+                recorded.append(newline)
+            return real(self, data, encoding, errors, newline)
+
+        with patch.object(Path, "write_text", spy):
+            _prepare_sources(plan, staging)
+
+        self.assertEqual(recorded, [""])
 
 
 if __name__ == "__main__":
