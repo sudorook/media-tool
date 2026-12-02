@@ -418,17 +418,6 @@ def build_image_strip_command(
     ]
 
 
-def _unique_backup_path(source: Path) -> Path:
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    base = source.with_name(f"{source.name}_{stamp}.bak")
-    candidate = base
-    suffix = 1
-    while candidate.exists():
-        candidate = base.with_name(f"{base.name}-{suffix:02d}")
-        suffix += 1
-    return candidate
-
-
 def _claim_backup_path(source: Path) -> Path:
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     base = source.with_name(f"{source.name}_{stamp}.bak")

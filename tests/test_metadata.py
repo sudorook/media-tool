@@ -27,7 +27,6 @@ from media_tool.metadata import (
     _install_output,
     _run_command,
     _temporary_output_path,
-    _unique_backup_path,
     build_image_strip_command,
     build_strip_ffmpeg_command,
     build_strip_plan,
@@ -1055,7 +1054,7 @@ class ExecuteTests(unittest.TestCase):
                 "media_tool.metadata.datetime",
             ) as clock:
                 clock.now.return_value.strftime.return_value = "20200101-000000"
-                candidate = _unique_backup_path(source)
+                candidate = _claim_backup_path(source)
 
             self.assertEqual(
                 candidate,
@@ -1064,6 +1063,8 @@ class ExecuteTests(unittest.TestCase):
                     "Movie.mkv_20200101-000000.bak-02",
                 ),
             )
+            # Unlike a plain exists() check, claiming the name creates it.
+            self.assertTrue(candidate.is_file())
 
 
 if __name__ == "__main__":

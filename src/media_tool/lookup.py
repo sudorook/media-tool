@@ -1139,11 +1139,6 @@ def _page_data(
     )
 
 
-def _page_parts(url: str, html: str) -> tuple[list[tuple[str, str]], list[Any]]:
-    links, objects, _, _ = _page_data(url, html)
-    return links, objects
-
-
 def _collect_json_objects(value: object, objects: list[Any]) -> None:
     if isinstance(value, dict):
         objects.append(value)

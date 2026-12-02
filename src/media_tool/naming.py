@@ -689,18 +689,6 @@ def _find_language_suffix(value: str) -> tuple[str, LanguageTag] | None:
     return None
 
 
-def _strip_trailing_simple_flags(value: str) -> str:
-    tokens = _tokenize(value)
-    end = len(tokens)
-    while end and _token_key(tokens[end - 1].text) in _SIMPLE_FLAGS:
-        end -= 1
-    if end == len(tokens):
-        return value
-    if end == 0:
-        return ""
-    return value[: tokens[end].start].rstrip(_SEPARATORS)
-
-
 def _strip_trailing_subtitle_qualifiers(value: str) -> str:
     tokens = _tokenize(value)
     end = len(tokens)
