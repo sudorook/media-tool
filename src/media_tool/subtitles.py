@@ -1099,19 +1099,19 @@ def build_ffmpeg_command(
                 codec_name,
                 plan.output_container,
             )
-            command.extend(["-c:s:%d" % subtitle_index, codec])
+            command.extend([f"-c:s:{subtitle_index}", codec])
 
     output_subtitle_index = existing_count
     for source in plan.sources:
         for stream_index in range(source.stream_count):
             language = _effective_stream_language(source, stream_index)
             codec = _target_subtitle_codec(source, plan.output_container)
-            command.extend(["-c:s:%d" % output_subtitle_index, codec])
+            command.extend([f"-c:s:{output_subtitle_index}", codec])
             command.extend(
                 [
-                    "-metadata:s:s:%d" % output_subtitle_index,
+                    f"-metadata:s:s:{output_subtitle_index}",
                     f"language={_ffmpeg_language(language)}",
-                    "-metadata:s:s:%d" % output_subtitle_index,
+                    f"-metadata:s:s:{output_subtitle_index}",
                     f"handler_name={_language_title(source, language)}",
                 ]
             )
@@ -1121,7 +1121,7 @@ def build_ffmpeg_command(
         for subtitle_index in range(existing_count):
             command.extend(
                 [
-                    "-disposition:s:%d" % subtitle_index,
+                    f"-disposition:s:{subtitle_index}",
                     "-default",
                 ]
             )
@@ -1137,7 +1137,7 @@ def build_ffmpeg_command(
         for stream_index in range(source.stream_count):
             command.extend(
                 [
-                    "-disposition:s:%d" % output_subtitle_index,
+                    f"-disposition:s:{output_subtitle_index}",
                     "0",
                 ]
             )
@@ -1149,7 +1149,7 @@ def build_ffmpeg_command(
             if dispositions:
                 command.extend(
                     [
-                        "-disposition:s:%d" % output_subtitle_index,
+                        f"-disposition:s:{output_subtitle_index}",
                         "+" + "+".join(dispositions),
                     ]
                 )
