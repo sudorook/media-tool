@@ -21,8 +21,10 @@ from .metadata import (
     execute_strip_plan,
 )
 from .naming import (
+    LanguageTag,
     RenameExecutionError,
     RenameOperation,
+    RenamePlan,
     execute_rename_plan,
     resolve_language,
 )
@@ -267,6 +269,121 @@ def main(
     return status
 
 
+def _report_rename_failure(
+    error: RenameExecutionError,
+    plan: RenamePlan,
+) -> int:
+    """Report a partial rename, undo it, and return the exit status.
+
+    No file contents have been rewritten at this point -- only names --
+    so putting the names back restores the starting state outright, with
+    no backup needed.
+    """
+
+    for operation in error.completed:
+        print(
+            f"renamed: {operation.source.name} -> "
+            f"{operation.destination.name}",
+            file=sys.stderr,
+        )
+    # Which directories actually moved is read back off the filesystem:
+    # the executor raised partway through and does not report them.
+    completed_directories = tuple(
+        operation
+        for operation in plan.directory_operations
+        if operation.destination.exists() and not operation.source.exists()
+    )
+    rename_errors = rollback_renames(
+        error.completed,
+        completed_directories,
+        error.created_directories,
+    )
+    if rename_errors:
+        for rename_error in rename_errors:
+            print(
+                f"error: rollback failed: {rename_error}",
+                file=sys.stderr,
+            )
+    else:
+        print("Rolled back completed renames.", file=sys.stderr)
+    print(f"error: {error}", file=sys.stderr)
+    return 1
+
+
+def _unprotected_subtitle_inputs(
+    videos: list[Path],
+    protected: frozenset[Path],
+    discovery_language: LanguageTag,
+) -> tuple[list[Path], Path | None]:
+    """Find inputs the backup does not cover, before anything is written.
+
+    Returns the unprotected paths, plus the video discovery failed on if
+    it did. A file outside the backup cannot be restored if a later
+    stage fails, so the run has to refuse it rather than touch it.
+    """
+
+    unprotected: list[Path] = []
+    seen: set[Path] = set()
+    for video in videos:
+        try:
+            candidates, _ = discover_subtitles(
+                video,
+                default_language=discovery_language,
+                strict_directories=True,
+            )
+        except OSError as error:
+            print(
+                f"error: cannot verify subtitle inputs for "
+                f"{video.name!r}: {error}",
+                file=sys.stderr,
+            )
+            return unprotected, video
+        required = {video}
+        for candidate in candidates:
+            required.add(candidate.path)
+            if candidate.index_path is not None:
+                required.add(candidate.index_path)
+        for path in required:
+            resolved = path.resolve()
+            if resolved not in protected and resolved not in seen:
+                unprotected.append(path)
+                seen.add(resolved)
+    return unprotected, None
+
+
+def _process_video(
+    video: Path,
+    transaction: PrepareTransaction,
+    subtitle_options: EmbedOptions,
+    protected: frozenset[Path],
+) -> str | None:
+    """Run the strip and embed stages for one video.
+
+    Returns ``None`` on success, or the message to roll back with.
+    Generated outputs are recorded as each stage produces them, so a
+    failure in a later video can still undo this one.
+    """
+
+    stripped = _strip(video, False)
+    if not stripped:
+        return f"metadata stage failed for {video}"
+    if (
+        isinstance(stripped, StripResult)
+        and stripped.backup_path is not None
+    ):
+        transaction.record_generated(video, stripped.backup_path)
+    outcome = _embed_subtitles(
+        video,
+        subtitle_options,
+        protected_paths=protected,
+    )
+    if not outcome:
+        return f"subtitle stage failed for {video}"
+    if isinstance(outcome, EmbedResult):
+        transaction.record_generated(video, outcome.output)
+    return None
+
+
 def _prepare(
     parser: argparse.ArgumentParser,
     arguments: argparse.Namespace,
@@ -329,34 +446,7 @@ def _prepare(
                 else execute_rename_plan(plan).completed
             )
         except RenameExecutionError as error:
-            for operation in error.completed:
-                print(
-                    f"renamed: {operation.source.name} -> "
-                    f"{operation.destination.name}",
-                    file=sys.stderr,
-                )
-            completed_directories = tuple(
-                operation
-                for operation in plan.directory_operations
-                if operation.destination.exists()
-                and not operation.source.exists()
-            )
-            created_directories = error.created_directories
-            rename_errors = rollback_renames(
-                error.completed,
-                completed_directories,
-                created_directories,
-            )
-            if rename_errors:
-                for rename_error in rename_errors:
-                    print(
-                        f"error: rollback failed: {rename_error}",
-                        file=sys.stderr,
-                    )
-            else:
-                print("Rolled back completed renames.", file=sys.stderr)
-            print(f"error: {error}", file=sys.stderr)
-            return 1
+            return _report_rename_failure(error, plan)
 
         completed_renames = completed
         completed_directories = plan.directory_operations
@@ -441,36 +531,17 @@ def _prepare(
         return 1
 
     protected = transaction.protected_paths()
-    unprotected: list[Path] = []
-    seen: set[Path] = set()
     try:
-        for video in videos:
-            try:
-                candidates, _ = discover_subtitles(
-                    video,
-                    default_language=discovery_language,
-                    strict_directories=True,
-                )
-            except OSError as error:
-                print(
-                    f"error: cannot verify subtitle inputs for "
-                    f"{video.name!r}: {error}",
-                    file=sys.stderr,
-                )
-                return rollback(f"subtitle preflight failed for {video}")
-            required = {video}
-            for candidate in candidates:
-                required.add(candidate.path)
-                if candidate.index_path is not None:
-                    required.add(candidate.index_path)
-            for path in required:
-                resolved = path.resolve()
-                if resolved not in protected and resolved not in seen:
-                    unprotected.append(path)
-                    seen.add(resolved)
+        unprotected, failed_video = _unprotected_subtitle_inputs(
+            videos,
+            protected,
+            discovery_language,
+        )
     except KeyboardInterrupt:
         rollback("prepare interrupted during subtitle preflight")
         raise
+    if failed_video is not None:
+        return rollback(f"subtitle preflight failed for {failed_video}")
     if unprotected:
         names = ", ".join(repr(path.name) for path in unprotected)
         print(
@@ -483,26 +554,12 @@ def _prepare(
     for video in videos:
         debugging.LOGGER.debug("prepare: processing video %s", video)
         try:
-            stripped = _strip(video, False)
-            if not stripped:
-                return rollback(f"metadata stage failed for {video}")
-            if (
-                isinstance(stripped, StripResult)
-                and stripped.backup_path is not None
-            ):
-                transaction.record_generated(
-                    video,
-                    stripped.backup_path,
-                )
-            outcome = _embed_subtitles(
+            failure = _process_video(
                 video,
+                transaction,
                 subtitle_options,
-                protected_paths=protected,
+                protected,
             )
-            if not outcome:
-                return rollback(f"subtitle stage failed for {video}")
-            if isinstance(outcome, EmbedResult):
-                transaction.record_generated(video, outcome.output)
         except KeyboardInterrupt:
             rollback(f"prepare interrupted while processing {video}")
             raise
@@ -512,6 +569,8 @@ def _prepare(
                 file=sys.stderr,
             )
             return rollback(f"unexpected stage failure for {video}: {error}")
+        if failure is not None:
+            return rollback(failure)
 
     backup_dir = transaction.commit()
     if backup_dir is not None:
