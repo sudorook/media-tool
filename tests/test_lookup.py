@@ -37,6 +37,7 @@ from media_tool.lookup import (
     Provider,
     _episode_from_table_rows,
     _safe_url,
+    _tvdb_identifier,
 )
 from media_tool.naming import TitleMetadata
 from tests.support import ISOLATED_CONFIG_HOME, credential_env
@@ -2501,6 +2502,55 @@ class EpisodeTableRowTests(unittest.TestCase):
 
         self.assertEqual(self.lookup(2, 5, rows), "Coded Title")
         self.assertIsNone(self.lookup(2, 6, rows))
+
+
+class TvdbIdentifierTests(unittest.TestCase):
+    """Cover identifier extraction from a TVDB search result."""
+
+    def test_accepts_bare_and_typed_identifiers(self) -> None:
+        cases = {
+            "73244": {"tvdb_id": "73244"},
+            "1234": {"id": "movie-1234"},
+            "99": {"id": "episode-99"},
+            "42": {"tvdb_id": " 42 "},
+        }
+        for expected, item in cases.items():
+            with self.subTest(item=item):
+                self.assertEqual(_tvdb_identifier(item), expected)
+
+    def test_accepts_an_integer_identifier(self) -> None:
+        self.assertEqual(_tvdb_identifier({"id": 73244}), "73244")
+
+    def test_rejects_a_title_slug_ending_in_digits(self) -> None:
+        """A trailing number must not be mistaken for the series id.
+
+        Matching any trailing digits turned a slug whose title ends in a
+        year into that year, which then fetched an unrelated series.
+        """
+
+        for value in (
+            "example-show-2019",
+            "an-example-title-2005",
+            "a-b-c-1234",
+        ):
+            with self.subTest(value=value):
+                self.assertIsNone(_tvdb_identifier({"id": value}))
+
+    def test_rejects_identifiers_without_any_digits(self) -> None:
+        for value in ("example-show", "", "   "):
+            with self.subTest(value=value):
+                self.assertIsNone(_tvdb_identifier({"id": value}))
+
+    def test_prefers_tvdb_id_over_id(self) -> None:
+        item = {"tvdb_id": "111", "id": "series-222"}
+
+        self.assertEqual(_tvdb_identifier(item), "111")
+
+    def test_falls_back_to_id_when_tvdb_id_is_absent(self) -> None:
+        self.assertEqual(
+            _tvdb_identifier({"tvdb_id": None, "id": "series-222"}),
+            "222",
+        )
 
 
 if __name__ == "__main__":

@@ -34,6 +34,11 @@ _MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 _TVDB_NON_CONTENT_SLUGS = frozenset({"create"})
 _TVDB_MAX_PAGES = 100
 _TVDB_EPISODE_PAGE_SIZE = 500
+# A TVDB typed reference, such as "series-73244". One alphabetic segment
+# only, so a multi-word title slug ending in digits does not match.
+_TVDB_TYPED_IDENTIFIER_RE = re.compile(
+    r"[A-Za-z]+-(?P<identifier>\d+)"
+)
 _EPISODE_RE = re.compile(
     r"(?P<title>.+?)(?: \((?P<year>\d{4})\))? "
     r"(?P<code>S(?P<season>\d{2,})E(?P<episode>\d{2,}))"
@@ -984,16 +989,20 @@ def _tvdb_next_page(
 
 
 def _tvdb_identifier(item: Mapping[str, Any]) -> str | None:
-    for field in ("tvdb_id", "id"):
-        value = item.get(field)
+    for key in ("tvdb_id", "id"):
+        value = item.get(key)
         if value is None:
             continue
         text = str(value).strip()
         if text.isdecimal():
             return text
-        match = re.search(r"(\d+)$", text)
+        # TVDB returns typed references such as "series-73244". Accept
+        # those, but not a trailing number anywhere in the string: a
+        # title slug ending in a year would otherwise yield that year as
+        # the series id and fetch an unrelated show.
+        match = _TVDB_TYPED_IDENTIFIER_RE.fullmatch(text)
         if match is not None:
-            return match.group(1)
+            return match.group("identifier")
     return None
 
 
