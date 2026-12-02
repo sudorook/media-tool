@@ -772,9 +772,36 @@ def _find_language_suffix(value: str) -> tuple[str, LanguageTag] | None:
         candidate = value[token.start :].strip()
         language = resolve_language(candidate)
         if language is not None:
-            title = value[: token.start].rstrip(_SEPARATORS)
+            title = _text_before(value, token.start)
             return title, language
     return None
+
+
+def _text_before(value: str, start: int) -> str:
+    """Return ``value`` truncated at ``start``, without trailing separators.
+
+    The recurring "cut the string where this token begins" operation.
+    Spelled out at seven sites before, each repeating the rstrip.
+    """
+
+    return value[:start].rstrip(_SEPARATORS)
+
+
+def _keep_tokens(value: str, tokens: tuple[_Token, ...], end: int) -> str:
+    """Return ``value`` truncated to its first ``end`` tokens.
+
+    The tail shared by the trailing-token scans. Three outcomes, each of
+    which the scans previously spelled out for themselves: nothing was
+    consumed, so the value is unchanged; everything was consumed, so
+    nothing is left; or the value is cut where the first dropped token
+    began.
+    """
+
+    if end == len(tokens):
+        return value
+    if end == 0:
+        return ""
+    return _text_before(value, tokens[end].start)
 
 
 def _strip_trailing_subtitle_qualifiers(value: str) -> str:
@@ -785,11 +812,7 @@ def _strip_trailing_subtitle_qualifiers(value: str) -> str:
         if key not in _SIMPLE_FLAGS and key not in _IGNORED_SUBTITLE_SUFFIXES:
             break
         end -= 1
-    if end == len(tokens):
-        return value
-    if end == 0:
-        return ""
-    return value[: tokens[end].start].rstrip(_SEPARATORS)
+    return _keep_tokens(value, tokens, end)
 
 
 def _prefix_has_language(value: str) -> bool:
@@ -822,7 +845,7 @@ def _split_metadata_suffix(
                 end -= 1
                 continue
             if key == "hi":
-                prefix = stem[: token.start].rstrip(_SEPARATORS)
+                prefix = _text_before(stem, token.start)
                 if _prefix_has_language(prefix):
                     flags.append("sdh")
                     end -= 1
@@ -831,7 +854,7 @@ def _split_metadata_suffix(
                 _is_numeric_title(token.text)
                 and end > 1
                 and _prefix_has_language(
-                    stem[: token.start].rstrip(_SEPARATORS)
+                    _text_before(stem, token.start)
                 )
                 and not (
                     token.gap_before == "-"
@@ -847,7 +870,9 @@ def _split_metadata_suffix(
             break
 
     title_and_language = (
-        stem[: tokens[end].start].rstrip(_SEPARATORS) if end < len(tokens) else stem
+        _text_before(stem, tokens[end].start)
+        if end < len(tokens)
+        else stem
     )
     parsed_language = _find_language_suffix_relaxed(title_and_language)
     if parsed_language is None:
@@ -975,7 +1000,7 @@ def _strip_upload_title_descriptor(value: str) -> str:
     if _token_key(tokens[descriptor_index].text) in _STRUCTURAL_TITLE_MARKERS:
         return value
 
-    prefix = value[: tokens[descriptor_index].start].rstrip(_SEPARATORS)
+    prefix = _text_before(value, tokens[descriptor_index].start)
     if not prefix:
         return value
     year = tokens[year_index]
@@ -1309,11 +1334,7 @@ def _strip_trailing_release_metadata(value: str) -> str:
             continue
         break
 
-    if end == len(tokens):
-        return value
-    if end == 0:
-        return ""
-    return value[: tokens[end].start].rstrip(_SEPARATORS)
+    return _keep_tokens(value, tokens, end)
 
 
 def _find_language_suffix_relaxed(
