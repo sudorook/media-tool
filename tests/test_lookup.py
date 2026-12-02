@@ -33,7 +33,11 @@ from media_tool.lookup import (
     create_lookup_service,
     parse_cleaned_title,
 )
-from media_tool.lookup import Provider, _safe_url
+from media_tool.lookup import (
+    Provider,
+    _episode_from_table_rows,
+    _safe_url,
+)
 from media_tool.naming import TitleMetadata
 from tests.support import ISOLATED_CONFIG_HOME, credential_env
 
@@ -2388,6 +2392,75 @@ class HttpClientTests(unittest.TestCase):
                 )
 
         self.assertNotIn("secret", str(raised.exception))
+
+
+class EpisodeTableRowTests(unittest.TestCase):
+    """Cover the web-fallback episode table heuristic.
+
+    The scraped-page path reads season and episode out of a table when
+    no SxxEyy code is present in a cell. Nothing tested it directly.
+    """
+
+    ROWS = (
+        ("Season", "Episode", "Title", "Aired"),
+        ("1", "1", "Pilot", "2020-01-01"),
+        ("1", "2", "Second One", "2020-01-08"),
+        ("2", "2", "Mirror Match", "2021-01-08"),
+        ("2", "3", "Third", "2021-01-15"),
+        ("10", "10", "Double Digits", "2029-01-01"),
+    )
+
+    def lookup(
+        self,
+        season: int,
+        episode: int,
+        rows: tuple[tuple[str, ...], ...] | None = None,
+    ) -> str | None:
+        query = LookupQuery(
+            media_type="tv",
+            title="Show",
+            year=None,
+            season=season,
+            episode=episode,
+        )
+        found = _episode_from_table_rows(rows or self.ROWS, query)
+        return None if found is None else found.get("name")
+
+    def test_resolves_when_season_differs_from_episode(self) -> None:
+        self.assertEqual(self.lookup(1, 2), "Second One")
+        self.assertEqual(self.lookup(2, 3), "Third")
+
+    def test_resolves_when_season_equals_episode(self) -> None:
+        """Both cells holding the same number must still match.
+
+        Assigning each numeric cell independently matched the season
+        twice and left the episode unset, so S01E01 -- the most common
+        episode of all -- never resolved through this path.
+        """
+
+        self.assertEqual(self.lookup(1, 1), "Pilot")
+        self.assertEqual(self.lookup(2, 2), "Mirror Match")
+        self.assertEqual(self.lookup(10, 10), "Double Digits")
+
+    def test_accepts_either_column_order(self) -> None:
+        reversed_rows = (
+            ("Episode", "Season", "Title"),
+            ("2", "1", "Rev Two"),
+            ("1", "1", "Rev One"),
+        )
+
+        self.assertEqual(self.lookup(1, 2, reversed_rows), "Rev Two")
+        self.assertEqual(self.lookup(1, 1, reversed_rows), "Rev One")
+
+    def test_returns_none_when_no_row_matches(self) -> None:
+        self.assertIsNone(self.lookup(5, 9))
+        self.assertIsNone(self.lookup(1, 99))
+
+    def test_an_explicit_episode_code_takes_precedence(self) -> None:
+        rows = (("S02E05", "Coded Title", "2021-02-01"),)
+
+        self.assertEqual(self.lookup(2, 5, rows), "Coded Title")
+        self.assertIsNone(self.lookup(2, 6, rows))
 
 
 if __name__ == "__main__":

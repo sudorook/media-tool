@@ -1225,12 +1225,25 @@ def _episode_from_table_rows(
                 is not None
             ]
             if len(numeric) >= 2:
-                for index, value in numeric[:2]:
-                    if value == query.season:
-                        season = value
-                    elif value == query.episode:
-                        number = value
-                title_index = numeric[1][0] + 1
+                # Try the cells as (season, episode) and reversed, since
+                # column order varies between pages. Assigning each cell
+                # independently broke whenever the two numbers were
+                # equal: the season test matched twice and the episode
+                # was never set, so every SxxExx with season == episode
+                # -- S01E01 included -- failed to resolve.
+                (first_index, first), (second_index, second) = numeric[:2]
+                for season_value, episode_value in (
+                    (first, second),
+                    (second, first),
+                ):
+                    if (
+                        season_value == query.season
+                        and episode_value == query.episode
+                    ):
+                        season = season_value
+                        number = episode_value
+                        break
+                title_index = max(first_index, second_index) + 1
             elif numeric:
                 season = query.season
                 number = numeric[0][1]
