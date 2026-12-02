@@ -845,6 +845,53 @@ class ExtraMediaClassificationTests(unittest.TestCase):
             with self.subTest(filename=filename):
                 self.assertTrue(is_extra_media(filename))
 
+    def test_title_words_without_any_anchor_are_not_extras(self) -> None:
+        """A yearless title must not be discarded for one common word.
+
+        Without a year or episode there is nothing marking where the
+        title ends, so matching any single token against the extras tags
+        silently dropped real films from the rename plan.
+        """
+
+        filenames = (
+            "Example Short Story.mkv",
+            "The Example Clip.mkv",
+            "A Scene by the Example Sea.mkv",
+            "Other Example People.mkv",
+            "Trailer Example Park.mkv",
+            "Interview with an Example.mkv",
+            "Scenes from an Example.mkv",
+            "Example Shorts.mkv",
+            # A bare number is not an anchor, so this must not become an
+            # extra on the strength of one word either.
+            "Example Feature 3.mkv",
+        )
+
+        for filename in filenames:
+            with self.subTest(filename=filename):
+                self.assertFalse(is_extra_media(filename))
+
+    def test_anchorless_names_that_are_only_a_marker_are_extras(self) -> None:
+        filenames = (
+            "trailer.mkv",
+            "sample.mkv",
+            "featurette.mkv",
+            "clip.mkv",
+            "Behind the Scenes.mkv",
+            "behind-the-scenes.mkv",
+            "Deleted Scenes.mkv",
+            "deleted scene.mkv",
+            # A numeric discriminator still reads as a marker.
+            "Sample 1.mp4",
+            "Trailer 2.mkv",
+            "Featurette 03.mkv",
+            "sample-01.mkv",
+        )
+
+        for filename in filenames:
+            with self.subTest(filename=filename):
+                self.assertTrue(is_extra_media(filename))
+
     def test_explicit_episode_titles_with_extra_words_are_not_extras(
         self,
     ) -> None:

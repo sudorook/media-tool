@@ -542,13 +542,30 @@ def is_extra_media(filename: str) -> bool:
     )
     keys = [
         _token_key(token.text)
-        for token in tokens[(anchor_index + 1) if anchor_index is not None else 0 :]
+        for token in tokens[
+            (anchor_index + 1) if anchor_index is not None else 0 :
+        ]
     ]
-    if any(key in _EXTRA_TAGS for key in keys):
-        return True
-
     joined_keys = "".join(keys)
-    return any(sequence in joined_keys for sequence in _EXTRA_TAG_SEQUENCES)
+    in_sequence = any(
+        sequence in joined_keys for sequence in _EXTRA_TAG_SEQUENCES
+    )
+
+    if anchor_index is None:
+        # Without a year or episode anchor there is nothing separating
+        # the title from trailing release metadata, so every token looks
+        # like a title token. Matching any one of them against
+        # _EXTRA_TAGS silently discards real films whose titles contain
+        # an ordinary word such as "short", "clip" or "interview".
+        # Require the whole name to read as a marker instead, allowing a
+        # numeric discriminator so "Sample 1" still counts.
+        return in_sequence or all(
+            key in _EXTRA_TAGS or key.isdecimal()
+            for key in keys
+            if key
+        )
+
+    return any(key in _EXTRA_TAGS for key in keys) or in_sequence
 
 
 def strip_version_label(stem: str) -> str:
