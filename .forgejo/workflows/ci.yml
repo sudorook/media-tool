@@ -1,0 +1,89 @@
+# SPDX-FileCopyrightText: 2026 sudorook <daemon@nullcodon.com>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Forgejo Actions counterpart to .github/workflows/ci.yml, for the
+# self-hosted instance. The syntax is GitHub-compatible, with two
+# differences that matter:
+#
+#   * `uses` is written as a full URL. Forgejo resolves a bare
+#     `actions/checkout` against its own DEFAULT_ACTIONS_URL, so being
+#     explicit keeps this working whatever that is set to.
+#   * `runs-on: docker` is the label forgejo-runner registers for its
+#     Docker backend by default. Change it to match your runner's
+#     labels if you registered different ones.
+#
+# Jobs run directly in a Python image rather than using setup-python,
+# which keeps them independent of which actions the instance mirrors.
+#
+# Linux only: the macOS and Windows jobs in the GitHub workflow need
+# runners on those platforms, which a Docker backend cannot provide.
+# Until such a runner exists, that coverage lives only on GitHub.
+
+name: CI
+
+on:
+  push:
+    branches: ["master"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  # The version matrix is the point of this job: requires-python says
+  # 3.10, and nothing else verifies that. A 3.13-only call slipped in
+  # once already.
+  tests:
+    name: tests (py${{ matrix.python }})
+    runs-on: docker
+    container:
+      image: python:${{ matrix.python }}-bookworm
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: https://code.forgejo.org/actions/checkout@v4
+
+      - name: Install FFmpeg and ImageMagick
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends ffmpeg imagemagick
+
+      - name: Install the package
+        run: python -m pip install --editable .
+
+      - name: Run the tests
+        run: python -m unittest discover -s tests -p 'test_*.py'
+
+  lint:
+    name: lint and types
+    runs-on: docker
+    container:
+      image: python:3.13-bookworm
+    steps:
+      - uses: https://code.forgejo.org/actions/checkout@v4
+
+      - name: Install the package and its dev tools
+        run: python -m pip install --editable ".[dev]"
+
+      - name: Ruff
+        run: ruff check src tests
+
+      - name: Pyright
+        run: pyright src tests
+
+  # Builds the Nix package, whose checkPhase runs the same suite. Also
+  # the only job that proves package.nix still evaluates.
+  nix:
+    name: nix-build
+    runs-on: docker
+    container:
+      image: nixos/nix:latest
+    steps:
+      - uses: https://code.forgejo.org/actions/checkout@v4
+
+      - name: Build
+        run: |
+          nix-channel --add https://nixos.org/channels/nixpkgs-unstable nixpkgs
+          nix-channel --update
+          nix-build

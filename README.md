@@ -407,7 +407,21 @@ python -m unittest tests.test_staging
 python -m unittest tests.test_staging.ClaimSuffixedPathTests
 ```
 
-`nix-build` runs the same suite in its check phase.
+`nix-build` runs the same suite in its check phase, and CI runs the same
+three commands, so none of them can drift apart. Both tools read their
+settings from `pyproject.toml`.
+
+There are two equivalent pipelines: `.forgejo/workflows/ci.yml` and
+`.github/workflows/ci.yml`. Both cover Python 3.10 through 3.13 on Linux,
+because `requires-python` allows 3.10 and only the matrix verifies that,
+and both run the linter, the type checker, and `nix-build`.
+
+The GitHub workflow additionally runs macOS once, which is what exercises
+its case-insensitive filesystem, and Windows without FFmpeg and without
+blocking the build, which still catches POSIX-only assumptions while
+matching its best-effort status. The Forgejo workflow has no equivalent:
+a Docker runner cannot provide those platforms, so that coverage needs a
+macOS or Windows runner registered against the instance.
 
 Tests that need FFmpeg or ImageMagick skip themselves when the binary is
 absent, so a green run on a machine without them is not a full run; the

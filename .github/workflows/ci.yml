@@ -1,0 +1,120 @@
+# SPDX-FileCopyrightText: 2026 sudorook <daemon@nullcodon.com>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: CI
+
+on:
+  push:
+    branches: ["master"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # The version matrix is the point of this job: requires-python says
+  # 3.10, and nothing else verifies that. A 3.13-only call slipped in
+  # once already.
+  tests:
+    name: tests (linux, py${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install FFmpeg and ImageMagick
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg imagemagick
+
+      - name: Install the package
+        run: python -m pip install --editable .
+
+      - name: Run the tests
+        run: python -m unittest discover -s tests -p 'test_*.py'
+
+  # macOS is a supported platform and its case-insensitive filesystem
+  # behaves differently from Linux, which this is here to exercise.
+  tests-macos:
+    name: tests (macos)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install FFmpeg and ImageMagick
+        run: brew install ffmpeg imagemagick
+
+      - name: Install the package
+        run: python -m pip install --editable .
+
+      - name: Run the tests
+        run: python -m unittest discover -s tests -p 'test_*.py'
+
+  # Windows is best effort, so this reports without blocking. FFmpeg is
+  # deliberately not installed: the tests that need it skip themselves,
+  # and the rest still catch POSIX-only assumptions.
+  tests-windows:
+    name: tests (windows, best effort)
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install the package
+        run: python -m pip install --editable .
+
+      # Double quotes because this step runs under PowerShell, the
+      # native shell there; the command is otherwise identical.
+      - name: Run the tests
+        run: python -m unittest discover -s tests -p "test_*.py"
+
+  lint:
+    name: lint and types
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install the package and its dev tools
+        run: python -m pip install --editable ".[dev]"
+
+      - name: Ruff
+        run: ruff check src tests
+
+      - name: Pyright
+        run: pyright src tests
+
+  # Builds the Nix package, whose checkPhase runs the same suite. Also
+  # the only job that proves package.nix still evaluates.
+  nix:
+    name: nix-build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v27
+        with:
+          nix_path: nixpkgs=channel:nixos-unstable
+
+      - name: Build
+        run: nix-build
