@@ -195,6 +195,28 @@ _RELEASE_TAG_CATEGORIES: dict[str, str] = {
     **{tag: "resolution" for tag in _RESOLUTION_TAGS},
     **{tag: "edition" for tag in _EDITION_TAGS},
 }
+# Characters Win32 refuses anywhere in a path, and the device names it
+# reserves regardless of extension. Used only when portable naming is
+# requested; see portable_name_component.
+_PORTABLE_SUBSTITUTIONS = {
+    ":": " - ",
+    "|": "-",
+    '"': "'",
+    "?": "",
+    "*": "",
+    "<": "",
+    ">": "",
+}
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        *(f"com{index}" for index in range(1, 10)),
+        *(f"lpt{index}" for index in range(1, 10)),
+    }
+)
 _SIMPLE_FLAGS = frozenset({"cc", "default", "foreign", "forced", "sdh"})
 _IGNORED_SUBTITLE_SUFFIXES = frozenset({"full"})
 _UPLOAD_LANGUAGE_MARKERS = frozenset(
@@ -1473,6 +1495,7 @@ def build_rename_plan(
         Callable[[Path, str, TitleMetadata | None], Path | PlannedDestination]
         | None
     ) = None,
+    portable_names: bool = False,
 ) -> RenamePlan:
     """Validate selected renames before anything is moved."""
 
@@ -1587,8 +1610,20 @@ def build_rename_plan(
                 else source.with_name(normalized.name)
             )
             if isinstance(planned, PlannedDestination):
-                destination = planned.path
+                destination = _portable_path(
+                    planned.path,
+                    directory,
+                    portable_names,
+                )
                 for directory_operation in planned.directory_operations:
+                    directory_operation = RenameOperation(
+                        source=directory_operation.source,
+                        destination=_portable_path(
+                            directory_operation.destination,
+                            directory,
+                            portable_names,
+                        ),
+                    )
                     previous_directory = directory_candidates.get(
                         str(directory_operation.source)
                     )
@@ -1605,7 +1640,11 @@ def build_rename_plan(
                         str(directory_operation.source)
                     ] = directory_operation
             else:
-                destination = planned
+                destination = _portable_path(
+                    planned,
+                    directory,
+                    portable_names,
+                )
         except (InvalidFilenameError, MediaProbeError) as error:
             errors.append(str(error))
             continue
@@ -1680,6 +1719,64 @@ def build_rename_plan(
         operations=tuple(candidates),
         errors=(),
         directory_operations=tuple(directory_operations),
+    )
+
+
+def portable_name_component(component: str) -> str:
+    """Rewrite one path component so Windows and SMB can store it.
+
+    The literal title is the correct name and stays the default on
+    POSIX: ``Avengers: Endgame`` is exactly what the film is called, and
+    ext4, APFS and ZFS store it happily. Win32 refuses ``: * ? " < > |``
+    in any path, drops trailing dots and spaces, and reserves a handful
+    of device names, so a library meant to be read from Windows -- or
+    over SMB, where the restriction is the client's rather than the
+    server's -- needs them rewritten.
+
+    That makes this a policy the caller chooses rather than something to
+    detect: the constraint belongs to whoever reads the library, which
+    the filesystem underneath cannot report. Substitutions favour
+    legibility over reversibility, since the provider identifier in the
+    folder name is what identifies the title.
+    """
+
+    text = component
+    for character, replacement in _PORTABLE_SUBSTITUTIONS.items():
+        text = text.replace(character, replacement)
+    if text != component:
+        # Collapse only when a substitution ran, so an untouched name is
+        # never reformatted as a side effect.
+        text = " ".join(text.split())
+
+    # Windows silently discards trailing dots and spaces, so the planned
+    # name would differ from the name actually stored.
+    trimmed = text.rstrip(". ")
+    if trimmed:
+        text = trimmed
+
+    stem, dot, rest = text.partition(".")
+    if stem.casefold() in _WINDOWS_RESERVED_NAMES:
+        text = f"{stem}_{dot}{rest}"
+    return text
+
+
+def _portable_path(path: Path, root: Path, enabled: bool) -> Path:
+    """Apply portable naming to the components below ``root``.
+
+    Only the parts this tool chose are rewritten; the directory the user
+    pointed at is left exactly as given, since it already exists.
+    """
+
+    if not enabled:
+        return path
+    try:
+        relative = path.relative_to(root)
+    except ValueError:
+        return path.with_name(portable_name_component(path.name))
+    if not relative.parts:
+        return path
+    return root.joinpath(
+        *(portable_name_component(part) for part in relative.parts)
     )
 
 

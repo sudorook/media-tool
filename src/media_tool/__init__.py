@@ -23,6 +23,7 @@ from .naming import (
     is_extra_media,
     normalize_filename,
     parse_subtitle_metadata,
+    portable_name_component,
     resolve_language,
     strip_version_label,
 )
@@ -147,6 +148,7 @@ __all__ = [
     "normalize_filename",
     "parse_cleaned_title",
     "parse_subtitle_metadata",
+    "portable_name_component",
     "probe_media",
     "resolve_language",
     "strip_version_label",

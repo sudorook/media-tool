@@ -91,6 +91,16 @@ def _parser(prog: str = "prepare") -> argparse.ArgumentParser:
         help="retain a run-level backup after a successful prepare",
     )
     parser.add_argument(
+        "--names",
+        choices=("literal", "portable"),
+        default=None,
+        help=(
+            "filename style; literal keeps characters such as ':' that "
+            "Windows and SMB clients reject, portable rewrites them. "
+            "Defaults to portable on Windows and literal elsewhere"
+        ),
+    )
+    parser.add_argument(
         "--debug",
         action="store_true",
         help="enable debug logging and preserve failed outputs",

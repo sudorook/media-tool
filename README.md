@@ -121,6 +121,8 @@ remaining options are:
 - `-l`, `--language LANGUAGE`: default language for untagged subtitles. The
   default is `eng`.
 - `-k`, `--keep`, `--backup`: retain the run-level backup after success.
+- `--names {literal,portable}`: filename style. See
+  [Portable names](#portable-names).
 - `--debug`: enable debug logging and preserve failed outputs.
 
 Supported input containers are `.avi`, `.m4v`, `.mkv`, and `.mp4`. Matching
@@ -134,7 +136,8 @@ media-tool rename --type {movie,tv,tvshow} [options] [target]
 
 `rename` changes filenames and library directories only. It does not strip
 metadata or embed subtitles. It accepts the same `--type`, `--lookup`,
-`--provider`, `--web-fallback`, and `--debug` options as `prepare`.
+`--provider`, `--web-fallback`, `--names`, and `--debug` options as
+`prepare`.
 
 Companion audio and subtitle files that share the video's base name are renamed
 with it.
@@ -230,6 +233,35 @@ enabled.
 TVDB TV lookups prefer English series and episode titles. When TVDB has no
 English translation, Media Tool uses the provider's original-language metadata
 instead. Search-result labels are not translated.
+
+## Portable names
+
+By default the literal title is used, because that is the correct name:
+`Avengers: Endgame (2019).mkv` is what the film is called, and ext4, APFS
+and ZFS all store it.
+
+Windows refuses `:`, `*`, `?`, `"`, `<`, `>` and `|` anywhere in a path,
+silently drops trailing dots and spaces, and reserves device names such
+as `CON` and `NUL`. The same restriction applies when reading a library
+over SMB, because it belongs to the Windows client rather than to the
+server's filesystem.
+
+`--names portable` rewrites the names this tool chooses so those
+consumers can open them:
+
+```text
+Avengers: Endgame (2019).mkv  ->  Avengers - Endgame (2019).mkv
+Who? What? (2020).mkv         ->  Who What (2020).mkv
+con.mkv                       ->  con_.mkv
+```
+
+`--names literal` keeps them as they are. The default is `portable` on
+Windows and `literal` everywhere else, so pass the flag explicitly when
+the machine running Media Tool is not the machine reading the library --
+for example when writing to a share that Windows clients browse.
+
+The directory passed on the command line is never rewritten, only the
+names Media Tool generates beneath it.
 
 ## Output names
 

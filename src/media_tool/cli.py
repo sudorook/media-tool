@@ -59,6 +59,16 @@ def _parser(prog: str = "media-tool rename") -> argparse.ArgumentParser:
         help="try static public provider pages when the API is unavailable",
     )
     parser.add_argument(
+        "--names",
+        choices=("literal", "portable"),
+        default=None,
+        help=(
+            "filename style; literal keeps characters such as ':' that "
+            "Windows and SMB clients reject, portable rewrites them. "
+            "Defaults to portable on Windows and literal elsewhere"
+        ),
+    )
+    parser.add_argument(
         "--debug",
         action="store_true",
         help="enable debug logging",

@@ -148,6 +148,25 @@ def validate_lookup_arguments(
     return provider_name
 
 
+def portable_names_requested(arguments: argparse.Namespace) -> bool:
+    """Whether to rewrite names for Windows and SMB consumers.
+
+    The literal title is the correct name, so it stays the default
+    wherever the filesystem can hold it. Win32 cannot, and neither can
+    an SMB client reading a share, so the default follows the running
+    platform and ``--names`` overrides it in either direction. It is a
+    choice rather than a detection because the restriction belongs to
+    whoever reads the library, not to the storage underneath.
+    """
+
+    requested = getattr(arguments, "names", None)
+    if requested == "portable":
+        return True
+    if requested == "literal":
+        return False
+    return sys.platform == "win32"
+
+
 def build_organization_plan(
     arguments: argparse.Namespace,
     target: MediaTarget,
@@ -208,6 +227,7 @@ def build_organization_plan(
             destination_builder=(
                 organizer.destination if organizer is not None else None
             ),
+            portable_names=portable_names_requested(arguments),
         )
     except OSError as error:
         print(f"error: cannot scan current directory: {error}", file=sys.stderr)

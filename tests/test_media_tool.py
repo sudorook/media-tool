@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import argparse
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,7 +27,9 @@ from media_tool import (
     normalize_filename,
     resolve_language,
 )
+from media_tool.rename_workflow import portable_names_requested
 from media_tool.naming import (
+    portable_name_component,
     _is_case_only_rename,
     PlannedDestination,
     TitleMetadata,
@@ -2035,6 +2039,194 @@ class CaseOnlyRenameTests(unittest.TestCase):
             execute_rename_plan(plan)
 
         self.assertEqual(occupied.read_bytes(), b"second")
+
+
+class PortableNameTests(unittest.TestCase):
+    """Cover the Windows/SMB naming policy.
+
+    The literal title is the correct name and stays the default on
+    POSIX. Win32 refuses ``: * ? " < > |`` anywhere in a path, discards
+    trailing dots and spaces, and reserves device names, so a library
+    read from Windows -- or over SMB, where the restriction is the
+    client's rather than the server's -- needs them rewritten.
+    """
+
+    def test_substitutes_characters_windows_refuses(self) -> None:
+        cases = {
+            "Example: The Sequel (2019).mkv": (
+                "Example - The Sequel (2019).mkv"
+            ),
+            "Who? What? (2020).mkv": "Who What (2020).mkv",
+            'He Said "Hello" (1999).mkv': "He Said 'Hello' (1999).mkv",
+            "A*B<C>D|E (2020).mkv": "ABCD-E (2020).mkv",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assertEqual(portable_name_component(source), expected)
+
+    def test_leaves_an_acceptable_name_untouched(self) -> None:
+        """No reformatting as a side effect.
+
+        Runs of spaces are collapsed only when a substitution actually
+        ran, so a name that needed nothing is returned verbatim.
+        """
+
+        for name in (
+            "Movie (2020).mkv",
+            "Movie  with   spaces (2020).mkv",
+            "Movie (2020) [tmdbid-123]",
+            "Movie (2020) - 1080p 5.1ch+.mkv",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(portable_name_component(name), name)
+
+    def test_drops_trailing_dots_and_spaces(self) -> None:
+        """Windows discards them silently, so plan what will be stored."""
+
+        self.assertEqual(portable_name_component("Movie... "), "Movie")
+        self.assertEqual(portable_name_component("Movie "), "Movie")
+
+    def test_escapes_reserved_device_names(self) -> None:
+        cases = {
+            "con.mkv": "con_.mkv",
+            "NUL.mkv": "NUL_.mkv",
+            "com1.mkv": "com1_.mkv",
+            "lpt9.en.srt": "lpt9_.en.srt",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assertEqual(portable_name_component(source), expected)
+
+    def test_does_not_escape_names_that_merely_start_that_way(self) -> None:
+        for name in ("Conan (2011).mkv", "Nullified (2005).mkv"):
+            with self.subTest(name=name):
+                self.assertEqual(portable_name_component(name), name)
+
+    def test_plan_keeps_literal_names_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Example.Sequel.2019.1080p.BluRay.x264-RELGROUP.mkv"
+            source.write_bytes(b"video")
+
+            def destination(path: Path, name: str, metadata: object) -> Path:
+                del name, metadata
+                return path.with_name("Example: The Sequel (2019).mkv")
+
+            plan = build_rename_plan(
+                root,
+                sources=(source,),
+                destination_builder=destination,
+            )
+
+            self.assertEqual(
+                plan.operations[0].destination.name,
+                "Example: The Sequel (2019).mkv",
+            )
+
+    def test_plan_rewrites_names_when_portable_is_requested(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Example.Sequel.2019.1080p.BluRay.x264-RELGROUP.mkv"
+            source.write_bytes(b"video")
+
+            def destination(path: Path, name: str, metadata: object) -> Path:
+                del name, metadata
+                return path.with_name("Example: The Sequel (2019).mkv")
+
+            plan = build_rename_plan(
+                root,
+                sources=(source,),
+                destination_builder=destination,
+                portable_names=True,
+            )
+
+            self.assertEqual(
+                plan.operations[0].destination.name,
+                "Example - The Sequel (2019).mkv",
+            )
+
+    def test_portable_naming_rewrites_planned_directories_too(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Example.Sequel.2019.1080p.BluRay.x264-RELGROUP.mkv"
+            source.write_bytes(b"video")
+
+            def destination(
+                path: Path,
+                name: str,
+                metadata: object,
+            ) -> PlannedDestination:
+                del name, metadata
+                folder = root / "Example: The Sequel (2019)"
+                return PlannedDestination(
+                    path=folder / "Example: The Sequel (2019).mkv",
+                )
+
+            plan = build_rename_plan(
+                root,
+                sources=(source,),
+                destination_builder=destination,
+                portable_names=True,
+            )
+
+            planned = plan.operations[0].destination
+            self.assertEqual(planned.parent.name, "Example - The Sequel (2019)")
+            self.assertEqual(planned.name, "Example - The Sequel (2019).mkv")
+
+    def test_the_target_directory_itself_is_never_rewritten(self) -> None:
+        """The directory the user named already exists as spelled."""
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "Films: Archive"
+            root.mkdir()
+            source = root / "Example.Film.2019.1080p.BluRay.x264-RELGROUP.mkv"
+            source.write_bytes(b"video")
+
+            plan = build_rename_plan(
+                root,
+                sources=(source,),
+                portable_names=True,
+            )
+
+            self.assertEqual(
+                plan.operations[0].destination.parent,
+                root,
+            )
+
+
+class PortableNamePolicyTests(unittest.TestCase):
+    """The default follows the platform; --names overrides it."""
+
+    @staticmethod
+    def namespace(value: str | None) -> argparse.Namespace:
+        return argparse.Namespace(names=value)
+
+    def test_explicit_choices_win_on_every_platform(self) -> None:
+        for platform in ("linux", "darwin", "win32"):
+            with self.subTest(platform=platform):
+                with patch.object(sys, "platform", platform):
+                    self.assertTrue(
+                        portable_names_requested(self.namespace("portable"))
+                    )
+                    self.assertFalse(
+                        portable_names_requested(self.namespace("literal"))
+                    )
+
+    def test_default_follows_the_platform(self) -> None:
+        with patch.object(sys, "platform", "win32"):
+            self.assertTrue(portable_names_requested(self.namespace(None)))
+        for platform in ("linux", "darwin"):
+            with self.subTest(platform=platform):
+                with patch.object(sys, "platform", platform):
+                    self.assertFalse(
+                        portable_names_requested(self.namespace(None))
+                    )
+
+    def test_a_namespace_without_the_flag_falls_back_to_platform(self) -> None:
+        with patch.object(sys, "platform", "linux"):
+            self.assertFalse(
+                portable_names_requested(argparse.Namespace())
+            )
 
 
 if __name__ == "__main__":
