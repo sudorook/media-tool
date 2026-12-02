@@ -15,8 +15,8 @@ from pathlib import Path
 
 from .lookup import (
     LookupCancelled,
-    MediaLookupError,
     LookupService,
+    MediaLookupError,
     ProviderMatch,
     create_lookup_service,
 )

@@ -12,7 +12,6 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from . import debugging
-
 from .naming import RenameExecutionError, RenamePlan, execute_rename_plan
 from .prepare import PrepareError, resolve_media_target
 from .prepare_transaction import rollback_renames

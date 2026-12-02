@@ -4,29 +4,6 @@
 
 """Media filename normalization and safe rename planning."""
 
-from .naming import (
-    AUDIO_EXTENSIONS,
-    SUBTITLE_EXTENSIONS,
-    VIDEO_EXTENSIONS,
-    EpisodeContext,
-    InvalidFilenameError,
-    LanguageTag,
-    MediaKind,
-    MediaMetadata,
-    RenameExecutionError,
-    RenameOperation,
-    RenamePlan,
-    build_rename_plan,
-    classify_media,
-    cleanup_title,
-    execute_rename_plan,
-    is_extra_media,
-    normalize_filename,
-    parse_subtitle_metadata,
-    portable_name_component,
-    resolve_language,
-    strip_version_label,
-)
 from .lookup import (
     HttpClient,
     HttpTransport,
@@ -58,6 +35,29 @@ from .metadata import (
     build_strip_plan,
     clean_track_title,
     execute_strip_plan,
+)
+from .naming import (
+    AUDIO_EXTENSIONS,
+    SUBTITLE_EXTENSIONS,
+    VIDEO_EXTENSIONS,
+    EpisodeContext,
+    InvalidFilenameError,
+    LanguageTag,
+    MediaKind,
+    MediaMetadata,
+    RenameExecutionError,
+    RenameOperation,
+    RenamePlan,
+    build_rename_plan,
+    classify_media,
+    cleanup_title,
+    execute_rename_plan,
+    is_extra_media,
+    normalize_filename,
+    parse_subtitle_metadata,
+    portable_name_component,
+    resolve_language,
+    strip_version_label,
 )
 from .probe import (
     MediaInfo,

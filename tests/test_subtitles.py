@@ -29,13 +29,13 @@ from media_tool import (
     execute_embed_plan,
 )
 from media_tool.probe import StreamPacketCount
+from media_tool.staging import temporary_output_path
 from media_tool.subtitles import (
-    _prepare_sources,
     _create_backup_directory,
     _move_to_backup,
+    _prepare_sources,
     _unique_backup_directory,
 )
-from media_tool.staging import temporary_output_path
 from tests.support import language_tag, make_stream, present, temp_output
 
 

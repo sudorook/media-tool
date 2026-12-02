@@ -11,15 +11,13 @@ import os
 import shutil
 import tempfile
 import unittest
+from collections.abc import Callable
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
-from typing import Callable
 from unittest.mock import MagicMock, patch
 
 from media_tool import debugging
 from media_tool.lookup import LookupCancelled
-from media_tool.prepare_cli import _embed_subtitles, _strip, main
-from media_tool.prepare_transaction import PrepareTransaction
 from media_tool.metadata import (
     MetadataExecutionError,
     StripOptions,
@@ -32,6 +30,8 @@ from media_tool.naming import (
     RenamePlan,
     parse_subtitle_metadata,
 )
+from media_tool.prepare_cli import _embed_subtitles, _strip, main
+from media_tool.prepare_transaction import PrepareTransaction
 from media_tool.probe import MediaInfo, StreamInfo
 from media_tool.subtitles import (
     EmbedOptions,
@@ -42,6 +42,8 @@ from media_tool.subtitles import (
 )
 from tests.support import (
     FakeLookupService as _FakeLookupService,
+)
+from tests.support import (
     cli_io,
     embed_result,
     present,

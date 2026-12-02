@@ -24,18 +24,18 @@ from .ffmpeg import (
     ffmpeg_input_args,
     ffmpeg_output_args,
 )
-from .staging import (
-    claim_suffixed_path,
-    copied_stream_difference,
-    discard_temporary_output,
-    temporary_output_path,
-)
 from .probe import (
     ChapterInfo,
     MediaInfo,
     MediaProbeError,
     StreamInfo,
     probe_media,
+)
+from .staging import (
+    claim_suffixed_path,
+    copied_stream_difference,
+    discard_temporary_output,
+    temporary_output_path,
 )
 
 _PROBE_SIZE = "1G"

@@ -32,7 +32,6 @@ from media_tool.metadata import (
     clean_track_title,
     execute_strip_plan,
 )
-from media_tool.staging import temporary_output_path
 from media_tool.probe import (
     ChapterInfo,
     MediaInfo,
@@ -40,6 +39,7 @@ from media_tool.probe import (
     StreamInfo,
     StreamPacketCount,
 )
+from media_tool.staging import temporary_output_path
 from tests.support import make_stream, temp_output
 
 

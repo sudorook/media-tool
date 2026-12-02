@@ -190,10 +190,10 @@ _STRUCTURAL_TITLE_MARKERS = frozenset(
     {"book", "chapter", "ep", "episode", "part", "vol", "volume"}
 )
 _RELEASE_TAG_CATEGORIES: dict[str, str] = {
-    **{tag: "source" for tag in _SOURCE_TAGS},
-    **{tag: "codec" for tag in _CODEC_TAGS},
-    **{tag: "resolution" for tag in _RESOLUTION_TAGS},
-    **{tag: "edition" for tag in _EDITION_TAGS},
+    **dict.fromkeys(_SOURCE_TAGS, "source"),
+    **dict.fromkeys(_CODEC_TAGS, "codec"),
+    **dict.fromkeys(_RESOLUTION_TAGS, "resolution"),
+    **dict.fromkeys(_EDITION_TAGS, "edition"),
 }
 # Characters Win32 refuses anywhere in a path, and the device names it
 # reserves regardless of extension. Used only when portable naming is
@@ -263,7 +263,7 @@ class RenameExecutionError(OSError):
     def __init__(
         self,
         message: str,
-        completed: Iterable["RenameOperation"] = (),
+        completed: Iterable[RenameOperation] = (),
         *,
         created_directories: Iterable[Path] = (),
     ) -> None:

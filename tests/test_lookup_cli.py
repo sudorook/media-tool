@@ -9,9 +9,9 @@ from __future__ import annotations
 import io
 import tempfile
 import unittest
+from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from typing import Callable
 from unittest.mock import patch
 
 from media_tool.cli import main

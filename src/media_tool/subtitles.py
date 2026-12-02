@@ -37,15 +37,15 @@ from .naming import (
     parse_subtitle_metadata,
     resolve_language,
 )
-from .staging import (
-    copied_stream_difference,
-    discard_temporary_output,
-    temporary_output_path,
-)
 from .probe import (
     MediaInfo,
     StreamInfo,
     probe_media,
+)
+from .staging import (
+    copied_stream_difference,
+    discard_temporary_output,
+    temporary_output_path,
 )
 
 _VIDEO_CONTAINERS = frozenset({".avi", ".m4v", ".mkv", ".mp4"})

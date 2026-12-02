@@ -14,32 +14,31 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from email.message import Message
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from unittest.mock import Mock, patch
 
 from media_tool.lookup import (
     HttpClient,
     HttpTransport,
     LookupCancelled,
-    MediaLookupError,
     LookupQuery,
     LookupResult,
     LookupService,
+    MediaLookupError,
+    Provider,
     ProviderMatch,
     ProviderRequestError,
     PublicPageProvider,
     TmdbProvider,
     TvdbProvider,
-    create_lookup_service,
-    parse_cleaned_title,
-)
-from media_tool.lookup import (
-    Provider,
     _episode_from_table_rows,
     _safe_url,
     _tvdb_identifier,
+    create_lookup_service,
+    parse_cleaned_title,
 )
 from media_tool.naming import TitleMetadata
 from tests.support import ISOLATED_CONFIG_HOME, credential_env

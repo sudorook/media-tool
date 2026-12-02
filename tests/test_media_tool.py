@@ -27,17 +27,17 @@ from media_tool import (
     normalize_filename,
     resolve_language,
 )
-from media_tool.rename_workflow import portable_names_requested
-from tests.support import language_tag, present
 from media_tool.naming import (
-    portable_name_component,
-    _is_case_only_rename,
     PlannedDestination,
     TitleMetadata,
+    _is_case_only_rename,
     is_extra_media,
     normalize_filename_details,
+    portable_name_component,
 )
 from media_tool.prepare_transaction import rollback_renames
+from media_tool.rename_workflow import portable_names_requested
+from tests.support import language_tag, present
 
 
 class LanguageResolutionTests(unittest.TestCase):

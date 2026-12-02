@@ -12,10 +12,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Sequence
 from contextlib import redirect_stderr
 from io import StringIO
 from pathlib import Path
-from typing import Sequence
 
 from media_tool.cli import _rollback_failed_rename
 from media_tool.naming import (

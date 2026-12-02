@@ -12,13 +12,6 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from . import debugging
-
-from .rename_workflow import (
-    build_organization_plan,
-    confirm_rename,
-    print_rename_plan,
-    validate_lookup_arguments,
-)
 from .metadata import (
     MetadataError,
     MetadataExecutionError,
@@ -35,6 +28,12 @@ from .naming import (
 )
 from .prepare import PrepareError, resolve_prepare_target
 from .prepare_transaction import PrepareTransaction, rollback_renames
+from .rename_workflow import (
+    build_organization_plan,
+    confirm_rename,
+    print_rename_plan,
+    validate_lookup_arguments,
+)
 from .subtitles import (
     EmbedOptions,
     EmbedResult,
