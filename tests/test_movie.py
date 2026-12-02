@@ -287,7 +287,8 @@ class MovieRootTests(unittest.TestCase):
             source = root / "Movie.2020.mkv"
             source.write_bytes(b"video")
             organizer = MovieOrganizer(root)
-            lookup = lambda title: TitleMetadata("Example Movie (2020)")
+            def lookup(title: str) -> TitleMetadata:
+                return TitleMetadata("Example Movie (2020)")
 
             organizer.analyze((source,), title_lookup=lookup)
             plan = build_rename_plan(
@@ -312,11 +313,12 @@ class MovieRootTests(unittest.TestCase):
             source = root / "Movie.2020.mkv"
             source.write_bytes(b"video")
             organizer = MovieOrganizer(root)
-            lookup = lambda title: TitleMetadata(
-                "Example Movie (2020)",
-                "tmdb",
-                "123",
-            )
+            def lookup(title: str) -> TitleMetadata:
+                return TitleMetadata(
+                    "Example Movie (2020)",
+                    "tmdb",
+                    "123",
+                )
 
             organizer.analyze((source,), title_lookup=lookup)
             plan = build_rename_plan(

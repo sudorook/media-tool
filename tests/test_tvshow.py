@@ -346,11 +346,12 @@ class DestinationTests(unittest.TestCase):
                 sorted(path for path in root.rglob("*") if path.is_file())
             )
             organizer = TvshowOrganizer(root)
-            title_lookup = lambda title: TitleMetadata(
-                "Example Anthology (1988) S01E01",
-                "tvdb",
-                "42",
-            )
+            def title_lookup(title: str) -> TitleMetadata:
+                return TitleMetadata(
+                    "Example Anthology (1988) S01E01",
+                    "tvdb",
+                    "42",
+                )
 
             organizer.analyze(sources, title_lookup=title_lookup)
             plan = build_rename_plan(
@@ -682,7 +683,8 @@ class DestinationTests(unittest.TestCase):
             video = season / "Show.2020.S01E01.mkv"
             video.write_bytes(b"video")
             organizer = TvshowOrganizer(library)
-            lookup = lambda title: TitleMetadata(title)
+            def lookup(title: str) -> TitleMetadata:
+                return TitleMetadata(title)
 
             organizer.analyze((video,), title_lookup=lookup)
             plan = build_rename_plan(
@@ -717,7 +719,8 @@ class DestinationTests(unittest.TestCase):
                 source.write_bytes(b"video")
                 sources.append(source)
             organizer = TvshowOrganizer(library)
-            lookup = lambda title: TitleMetadata(title)
+            def lookup(title: str) -> TitleMetadata:
+                return TitleMetadata(title)
 
             organizer.analyze(sources, title_lookup=lookup)
             plan = build_rename_plan(
@@ -761,7 +764,8 @@ class DestinationTests(unittest.TestCase):
             destination = season / "Show (2020) S01E02.mkv"
             destination.write_bytes(b"existing")
             organizer = TvshowOrganizer(library)
-            lookup = lambda title: TitleMetadata(title)
+            def lookup(title: str) -> TitleMetadata:
+                return TitleMetadata(title)
 
             organizer.analyze((video,), title_lookup=lookup)
             plan = build_rename_plan(
@@ -785,7 +789,8 @@ class DestinationTests(unittest.TestCase):
             video = season / "Show.2020.S02E01.mkv"
             video.write_bytes(b"video")
             organizer = TvshowOrganizer(season)
-            lookup = lambda title: TitleMetadata(title)
+            def lookup(title: str) -> TitleMetadata:
+                return TitleMetadata(title)
 
             organizer.analyze((video,), title_lookup=lookup)
             plan = build_rename_plan(

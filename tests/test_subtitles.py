@@ -11,7 +11,6 @@ import subprocess
 import tempfile
 import unittest
 from collections.abc import Callable
-from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -32,7 +31,6 @@ from media_tool import (
 )
 from media_tool.probe import StreamPacketCount
 from media_tool.subtitles import (
-    PreparedSubtitleSource,
     _create_backup_directory,
     _move_to_backup,
     _temporary_output_path,
