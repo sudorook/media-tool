@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import io
 import os
+import sys
+import unittest
 from collections.abc import Iterator
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -123,6 +125,23 @@ def language_tag(value: str) -> LanguageTag:
     if resolved is None:
         raise AssertionError(f"{value!r} did not resolve to a language")
     return resolved
+
+
+# Each of these names something Windows cannot do at all, rather than
+# something the code under test gets wrong there, so the tests that
+# depend on it are skipped instead of reported as failures.
+needs_literal_names = unittest.skipIf(
+    sys.platform == "win32",
+    "Windows reserves ':' in file names",
+)
+needs_posix_permissions = unittest.skipIf(
+    sys.platform == "win32",
+    "Windows chmod only toggles the read-only bit",
+)
+needs_shebang_scripts = unittest.skipIf(
+    sys.platform == "win32",
+    "Windows does not run the fake tools' shebang scripts",
+)
 
 
 def case_sensitive_filesystem(directory: Path) -> bool:
@@ -253,6 +272,9 @@ __all__ = [
     "embed_result",
     "language_tag",
     "make_stream",
+    "needs_literal_names",
+    "needs_posix_permissions",
+    "needs_shebang_scripts",
     "present",
     "temp_output",
 ]

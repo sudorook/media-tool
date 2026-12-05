@@ -36,7 +36,13 @@ from media_tool.subtitles import (
     _prepare_sources,
     _unique_backup_directory,
 )
-from tests.support import language_tag, make_stream, present, temp_output
+from tests.support import (
+    language_tag,
+    make_stream,
+    needs_posix_permissions,
+    present,
+    temp_output,
+)
 
 
 def option_value(command: list[str], option: str) -> str:
@@ -1497,6 +1503,7 @@ class ExecutionTests(unittest.TestCase):
             self.assertFalse(subtitle.exists())
             self.assertEqual(list(root.glob(".media-tool-*")), [])
 
+    @needs_posix_permissions
     def test_preserves_video_permissions_after_embedding(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -43,6 +43,7 @@ from tests.support import (
     alias_case_variant,
     case_sensitive_filesystem,
     language_tag,
+    needs_literal_names,
     present,
 )
 
@@ -2251,6 +2252,7 @@ class PortableNameTests(unittest.TestCase):
             self.assertEqual(planned.parent.name, "Example - The Sequel (2019)")
             self.assertEqual(planned.name, "Example - The Sequel (2019).mkv")
 
+    @needs_literal_names
     def test_the_target_directory_itself_is_never_rewritten(self) -> None:
         """The directory the user named already exists as spelled."""
 

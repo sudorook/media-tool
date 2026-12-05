@@ -21,6 +21,7 @@ from unittest.mock import patch
 from media_tool.subtitles import EmbedOptions, EmbedPlan
 from media_tool.subtitles_cli import _parser
 from media_tool.subtitles_cli import main as subtitles_main
+from tests.support import needs_shebang_scripts
 
 MODULE = "media_tool.subtitles_cli"
 SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src"
@@ -127,6 +128,7 @@ output.write_bytes(b"remuxed media")
             check=False,
         )
 
+    @needs_shebang_scripts
     def test_embeds_subtitle_and_creates_backup(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -163,6 +165,7 @@ output.write_bytes(b"remuxed media")
             self.assertIn("+default", command)
             self.assertIn("file:" + str(video), command)
 
+    @needs_shebang_scripts
     def test_regional_subtitle_uses_complete_language_tag(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -189,6 +192,7 @@ output.write_bytes(b"remuxed media")
             self.assertIn("handler_name=Portuguese (BR)", command)
             self.assertNotIn("language=bre", command)
 
+    @needs_shebang_scripts
     def test_shared_subtitle_directory_does_not_consume_other_episodes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -222,6 +226,7 @@ output.write_bytes(b"remuxed media")
                 "second subtitle",
             )
 
+    @needs_shebang_scripts
     def test_success_removes_backup_by_default(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -264,6 +269,7 @@ output.write_bytes(b"remuxed media")
             self.assertFalse(log.exists())
             self.assertEqual(video.read_bytes(), b"old")
 
+    @needs_shebang_scripts
     def test_force_without_external_subtitles_remuxes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -286,6 +292,7 @@ output.write_bytes(b"remuxed media")
             self.assertNotIn("filter_units=remove_types=6|39", command)
             self.assertEqual(len(tuple(root.glob("backup_*"))), 1)
 
+    @needs_shebang_scripts
     def test_ffmpeg_failure_preserves_everything(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

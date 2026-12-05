@@ -41,7 +41,7 @@ from media_tool.probe import (
     StreamPacketCount,
 )
 from media_tool.staging import temporary_output_path
-from tests.support import make_stream, temp_output
+from tests.support import make_stream, needs_posix_permissions, temp_output
 
 
 def option_value(command: list[str], option: str) -> str:
@@ -835,6 +835,7 @@ class ExecuteTests(unittest.TestCase):
                 [],
             )
 
+    @needs_posix_permissions
     def test_preserves_source_permissions_after_replacement(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory, "Movie.mkv")

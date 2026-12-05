@@ -25,7 +25,7 @@ from media_tool.naming import (
 )
 from media_tool.rename_workflow import select_provider_match
 from tests.support import FakeLookupService as _FakeLookupService
-from tests.support import cli_io, entry_named
+from tests.support import cli_io, entry_named, needs_literal_names
 
 
 class FakeLookupService(_FakeLookupService):
@@ -842,6 +842,7 @@ class TvshowTargetTests(CliHarness):
             self.assertFalse((season_root / "Example Documentary").exists())
 
 
+    @needs_literal_names
     def test_in_place_tv_inherits_title_for_episode_first_files(self) -> None:
         service = FakeLookupService(
             {

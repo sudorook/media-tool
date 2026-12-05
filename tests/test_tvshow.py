@@ -17,6 +17,7 @@ from media_tool.naming import (
 )
 from media_tool.organization import is_season_directory
 from media_tool.tvshow import TvshowOrganizer
+from tests.support import needs_literal_names
 
 
 class DestinationTests(unittest.TestCase):
@@ -226,6 +227,7 @@ class DestinationTests(unittest.TestCase):
                     canonical / "Season 1" / expected_name,
                 )
 
+    @needs_literal_names
     def test_root_episodes_inherit_show_title_for_lookup(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             parent = Path(directory)

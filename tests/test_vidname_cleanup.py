@@ -23,6 +23,7 @@ from media_tool.naming import (
     RenameOperation,
     RenamePlan,
 )
+from tests.support import needs_shebang_scripts
 
 MODULE = "media_tool.cli"
 SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src"
@@ -179,6 +180,7 @@ class VidnameCleanupCliTests(unittest.TestCase):
             self.assertTrue((root / "Example Anthology S01E01.mp4").exists())
             self.assertFalse(source.exists())
 
+    @needs_shebang_scripts
     def test_movie_version_label_and_idempotence(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
