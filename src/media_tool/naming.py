@@ -2039,7 +2039,7 @@ def build_rename_plan(
             continue
         if (
             destination.exists() or destination.is_symlink()
-        ) and not _is_case_only_rename(source, destination):
+        ) and not is_case_only_rename(source, destination):
             errors.append(
                 f"{source.name!r} would overwrite existing "
                 f"{destination.name!r}"
@@ -2131,7 +2131,7 @@ def _portable_path(path: Path, root: Path, enabled: bool) -> Path:
     )
 
 
-def _is_case_only_rename(source: Path, destination: Path) -> bool:
+def is_case_only_rename(source: Path, destination: Path) -> bool:
     """Whether ``destination`` is ``source`` spelled with other case.
 
     On a case-insensitive filesystem -- APFS and NTFS by default --
@@ -2205,7 +2205,7 @@ def execute_rename_plan(
     created: list[Path] = []
     try:
         for operation in plan.operations:
-            case_only = _is_case_only_rename(
+            case_only = is_case_only_rename(
                 operation.source,
                 operation.destination,
             )

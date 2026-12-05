@@ -32,7 +32,7 @@ from media_tool import (
 from media_tool.naming import (
     PlannedDestination,
     TitleMetadata,
-    _is_case_only_rename,
+    is_case_only_rename,
     is_extra_media,
     normalize_filename_details,
     portable_name_component,
@@ -1925,8 +1925,8 @@ class CaseOnlyRenameTests(unittest.TestCase):
         lower = self.root / "Film (2020).mkv"
         os.link(upper, lower)
 
-        self.assertTrue(_is_case_only_rename(upper, lower))
-        self.assertTrue(_is_case_only_rename(lower, upper))
+        self.assertTrue(is_case_only_rename(upper, lower))
+        self.assertTrue(is_case_only_rename(lower, upper))
 
     def test_rejects_distinct_files_differing_only_by_case(self) -> None:
         """A case-sensitive filesystem may hold both spellings.
@@ -1940,7 +1940,7 @@ class CaseOnlyRenameTests(unittest.TestCase):
         lower = self.root / "Film (2020).mkv"
         lower.write_bytes(b"second")
 
-        self.assertFalse(_is_case_only_rename(upper, lower))
+        self.assertFalse(is_case_only_rename(upper, lower))
 
     def test_rejects_a_hardlink_alias_under_another_name(self) -> None:
         source = self.root / "Film (2020).mkv"
@@ -1948,15 +1948,15 @@ class CaseOnlyRenameTests(unittest.TestCase):
         alias = self.root / "Alias.mkv"
         os.link(source, alias)
 
-        self.assertFalse(_is_case_only_rename(source, alias))
+        self.assertFalse(is_case_only_rename(source, alias))
 
     def test_rejects_an_identical_path_and_a_missing_destination(self) -> None:
         source = self.root / "Film (2020).mkv"
         source.write_bytes(b"video")
 
-        self.assertFalse(_is_case_only_rename(source, source))
+        self.assertFalse(is_case_only_rename(source, source))
         self.assertFalse(
-            _is_case_only_rename(source, self.root / "Absent.mkv")
+            is_case_only_rename(source, self.root / "Absent.mkv")
         )
 
     def test_plan_does_not_report_a_case_only_rename_as_a_conflict(
