@@ -515,7 +515,13 @@ def _install_output(
             f"cannot allocate backup for {source.name!r}: {error}"
         ) from error
     try:
-        source.rename(backup_path)
+        # _claim_backup_path reserved the name by creating an empty file
+        # there, so the destination exists. Path.rename maps to
+        # os.rename, which replaces it on POSIX but raises
+        # FileExistsError on Windows -- WinError 183, which failed every
+        # strip and image test on the Windows runner. os.replace
+        # overwrites on both.
+        os.replace(source, backup_path)
     except OSError as error:
         try:
             backup_path.unlink()
@@ -529,7 +535,7 @@ def _install_output(
         os.replace(temporary_output, source)
     except OSError as error:
         try:
-            backup_path.rename(source)
+            os.replace(backup_path, source)
         except OSError as restore_error:
             raise MetadataExecutionError(
                 f"cannot install output: {error}; cannot restore original: "

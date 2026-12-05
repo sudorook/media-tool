@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import io
+import os
 import subprocess
 import tempfile
 import unittest
@@ -614,6 +615,37 @@ class CommandExecutionTests(unittest.TestCase):
                     _image_executable()
 
 
+def replace_failing_at(
+    source: Path,
+    temporary: Path,
+    *stages: str,
+) -> Callable[[str | Path, str | Path], None]:
+    """Stand in for os.replace, failing only at the named stages.
+
+    _install_output makes three moves -- source to backup, temporary
+    output over source, backup back over source -- and all three go
+    through os.replace, so a test has to say which one it is breaking.
+    They are told apart by what is being moved, not by call order, so
+    adding a move elsewhere cannot silently retarget a test.
+    """
+
+    real_replace = os.replace
+
+    def replace(src: str | Path, dst: str | Path) -> None:
+        origin = Path(src)
+        if origin == source:
+            stage = "backup"
+        elif origin == temporary:
+            stage = "install"
+        else:
+            stage = "restore"
+        if stage in stages:
+            raise OSError(f"{stage} failed")
+        real_replace(src, dst)
+
+    return replace
+
+
 class InstallTests(unittest.TestCase):
     def test_backup_path_claim_never_clobbers(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -676,7 +708,7 @@ class InstallTests(unittest.TestCase):
 
             with patch(
                 "media_tool.metadata.os.replace",
-                side_effect=OSError("cross-device"),
+                new=replace_failing_at(source, temporary, "install"),
             ):
                 with self.assertRaisesRegex(
                     MetadataExecutionError,
@@ -695,20 +727,14 @@ class InstallTests(unittest.TestCase):
             source.write_bytes(b"original")
             temporary.write_bytes(b"stripped")
 
-            original_rename = Path.rename
-
-            def fail_restore(path: Path, target: Path) -> Path:
-                if path == source:
-                    return original_rename(path, target)
-                raise OSError("restore failed")
-
             with patch(
                 "media_tool.metadata.os.replace",
-                side_effect=OSError("install failed"),
-            ), patch.object(
-                Path,
-                "rename",
-                new=fail_restore,
+                new=replace_failing_at(
+                    source,
+                    temporary,
+                    "install",
+                    "restore",
+                ),
             ):
                 with self.assertRaisesRegex(
                     MetadataExecutionError,
@@ -728,10 +754,9 @@ class InstallTests(unittest.TestCase):
             source.write_bytes(b"original")
             temporary.write_bytes(b"stripped")
 
-            with patch.object(
-                Path,
-                "rename",
-                side_effect=OSError("disk full"),
+            with patch(
+                "media_tool.metadata.os.replace",
+                new=replace_failing_at(source, temporary, "backup"),
             ):
                 with self.assertRaisesRegex(
                     MetadataExecutionError,
