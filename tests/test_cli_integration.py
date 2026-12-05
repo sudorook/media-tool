@@ -101,8 +101,10 @@ class CliIntegrationBase(unittest.TestCase):
                 "-v",
                 "error",
                 "-show_entries",
-                "stream=index,codec_type,codec_name:"
-                "stream_tags=title:format_tags=title,comment",
+                (
+                    "stream=index,codec_type,codec_name:"
+                    "stream_tags=title:format_tags=title,comment"
+                ),
                 "-of",
                 "json",
                 f"file:{path}",

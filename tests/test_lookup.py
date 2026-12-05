@@ -710,8 +710,10 @@ class TvdbTests(unittest.TestCase):
 
     def test_rejects_repeated_or_malformed_episode_pagination(self) -> None:
         for next_link in (
-            "https://api4.thetvdb.com/v4/series/90001/episodes/default"
-            "?page=1&season=1",
+            (
+                "https://api4.thetvdb.com/v4/series/90001/episodes/default"
+                "?page=1&season=1"
+            ),
             123,
         ):
             with self.subTest(next_link=next_link):

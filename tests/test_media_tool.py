@@ -134,8 +134,10 @@ class FilenameNormalizationTests(unittest.TestCase):
     def test_upload_variants_preserve_release_year_and_languages(self) -> None:
         cases = (
             (
-                "Example Classic - Thriller 1982 Eng Rus Multi Subs "
-                "1080p [Hevc10bit-mp4].mp4",
+                (
+                    "Example Classic - Thriller 1982 Eng Rus Multi Subs "
+                    "1080p [Hevc10bit-mp4].mp4"
+                ),
                 "Example Classic (1982).mp4",
                 "Example Classic (1982)",
             ),
@@ -150,8 +152,10 @@ class FilenameNormalizationTests(unittest.TestCase):
                 "Example Classic (1982)",
             ),
             (
-                "Example Echo - Horror 1999 Eng Rus Comm Multi Subs "
-                "1080p [Hevc10bit-mp4].mp4",
+                (
+                    "Example Echo - Horror 1999 Eng Rus Comm Multi Subs "
+                    "1080p [Hevc10bit-mp4].mp4"
+                ),
                 "Example Echo (1999).mp4",
                 "Example Echo (1999)",
             ),
