@@ -21,7 +21,7 @@ class FfmpegFragmentTests(unittest.TestCase):
     def test_formats_paths_with_file_protocol(self) -> None:
         self.assertEqual(
             ffmpeg_path(Path("/media/Movie (2020).mkv")),
-            "file:/media/Movie (2020).mkv",
+            f"file:{Path('/media/Movie (2020).mkv')}",
         )
         self.assertEqual(
             ffmpeg_path(Path("Movie.mkv")),
@@ -62,7 +62,7 @@ class FfmpegFragmentTests(unittest.TestCase):
     def test_builds_input_arguments(self) -> None:
         self.assertEqual(
             ffmpeg_input_args(Path("/media/Movie.mkv")),
-            ["-i", "file:/media/Movie.mkv"],
+            ["-i", f"file:{Path('/media/Movie.mkv')}"],
         )
 
     def test_builds_output_arguments(self) -> None:
@@ -75,7 +75,7 @@ class FfmpegFragmentTests(unittest.TestCase):
                 "-f",
                 "matroska",
                 "-y",
-                "file:/media/.Movie.tmp.mkv",
+                f"file:{Path('/media/.Movie.tmp.mkv')}",
             ],
         )
 

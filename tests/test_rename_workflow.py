@@ -77,7 +77,7 @@ class PreviewTests(unittest.TestCase):
         )
         self.assertEqual(
             preview_path(Path("/other/Episode.mkv"), root),
-            "/other/Episode.mkv",
+            str(Path("/other/Episode.mkv")),
         )
 
     def test_preview_directory_marks_directories(self) -> None:

@@ -264,7 +264,7 @@ class CommandTests(unittest.TestCase):
                 "-v",
                 "error",
                 "-i",
-                "file:/media/Movie.2020.mkv",
+                f"file:{source}",
                 "-map_metadata",
                 "-1",
                 "-map_chapters",
@@ -310,7 +310,7 @@ class CommandTests(unittest.TestCase):
                 "-f",
                 "matroska",
                 "-y",
-                "file:/media/.Movie.tmp.mkv",
+                f"file:{output}",
             ],
         )
         self.assertNotIn("shell", command)
@@ -478,14 +478,14 @@ class CommandTests(unittest.TestCase):
             ),
             [
                 "/bin/magick",
-                "/media/poster.jpg",
+                str(Path("/media/poster.jpg")),
                 "-auto-orient",
                 "+profile",
                 "!icc,*",
                 "-set",
                 "comment",
                 "",
-                "/media/.poster.tmp.jpg",
+                str(Path("/media/.poster.tmp.jpg")),
             ],
         )
 
