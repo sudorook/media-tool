@@ -2041,8 +2041,9 @@ class RollbackTests(PrepareHarness):
             with patch.object(Path, "rename", new=fail_second_rename):
                 status, _, stderr = self.run_cli(
                     root,
-                    ["--type", "tvshow", "--lookup"],
+                    ["--type", "tvshow", "--lookup", str(root)],
                     service=service,
+                    cwd=parent,
                 )
 
             self.assertEqual(status, 1)
@@ -2191,10 +2192,11 @@ class RollbackTests(PrepareHarness):
 
             status, _, stderr = self.run_cli(
                 root,
-                ["--type", "tvshow", "--lookup", "--debug"],
+                ["--type", "tvshow", "--lookup", "--debug", str(root)],
                 service=service,
                 strip=strip,
                 embed=lambda path, options: False,
+                cwd=parent,
             )
 
             self.assertEqual(status, 1)
@@ -2243,9 +2245,10 @@ class RollbackTests(PrepareHarness):
 
             status, _, stderr = self.run_cli(
                 root,
-                ["--type", "tvshow", "--lookup"],
+                ["--type", "tvshow", "--lookup", str(root)],
                 service=service,
                 strip=strip,
+                cwd=parent,
             )
 
             self.assertEqual(status, 1)
@@ -2281,10 +2284,11 @@ class RollbackTests(PrepareHarness):
 
             status, _, stderr = self.run_cli(
                 root,
-                ["--type", "tvshow", "--lookup", "--debug"],
+                ["--type", "tvshow", "--lookup", "--debug", str(root)],
                 service=service,
                 strip=strip,
                 embed=lambda path, options: False,
+                cwd=parent,
             )
 
             self.assertEqual(status, 1)
