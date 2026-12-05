@@ -566,11 +566,16 @@ class CommandExecutionTests(unittest.TestCase):
         ):
             self.assertEqual(_image_executable(), "/bin/magick")
 
-        with patch(
-            "media_tool.metadata.shutil.which",
-            side_effect=lambda name: f"/bin/{name}" if name == "convert" else None,
-        ):
-            self.assertEqual(_image_executable(), "/bin/convert")
+        # The fallback name is never consulted on Windows, so pin the
+        # platform rather than let the host decide what this asserts.
+        with patch("media_tool.metadata.sys.platform", "linux"):
+            with patch(
+                "media_tool.metadata.shutil.which",
+                side_effect=lambda name: (
+                    f"/bin/{name}" if name == "convert" else None
+                ),
+            ):
+                self.assertEqual(_image_executable(), "/bin/convert")
 
         with patch("media_tool.metadata.shutil.which", return_value=None):
             with self.assertRaisesRegex(
