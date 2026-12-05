@@ -2142,6 +2142,35 @@ class RollbackTests(PrepareHarness):
             self.assertEqual(video.read_bytes(), b"original video")
             self.assertEqual(subtitle.read_bytes(), b"original subtitle")
 
+    def test_windows_refuses_to_rename_the_working_directory(self) -> None:
+        service = FakeLookupService(
+            {"Show": "Show (2020)"},
+            provider="tvdb",
+            identifier="42",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "Show"
+            root.mkdir()
+            video = root / "Show.S01E01.mkv"
+            video.write_bytes(b"original")
+
+            with patch("media_tool.rename_workflow.sys.platform", "win32"):
+                status, stdout, stderr = self.run_cli(
+                    root,
+                    ["--type", "tvshow", "--lookup"],
+                    service=service,
+                )
+
+            self.assertEqual(status, 1)
+            self.assertIn("cannot rename 'Show' from inside it", stderr)
+            self.assertIn(f'cd "{parent}"', stderr)
+            self.assertNotIn("Planned renames", stdout)
+            self.confirm.assert_not_called()
+            self.strip.assert_not_called()
+            self.assertEqual(video.read_bytes(), b"original")
+            self.assertFalse(tuple(parent.glob("Show (2020)*")))
+
     def test_failure_restores_directory_rename(self) -> None:
         service = FakeLookupService(
             {"Show": "Show (2020)"},

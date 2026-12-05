@@ -473,6 +473,15 @@ POSIX-only assumptions and `--names portable` exists for it, but it is not
 covered by automated runs. Tests that depend on POSIX file permissions skip
 themselves elsewhere.
 
+Windows locks the directory a program is running in, so a run that would
+rename that directory, or one above it, stops before the prompt and says
+so. Run from outside and pass the directory as the target instead:
+
+```
+cd D:\Library
+media-tool prepare --type tvshow "Show"
+```
+
 Note that `--names` defaults to the platform Media Tool runs on, not the
 platform that reads the library. Pass it explicitly when those differ --
 writing to a share that Windows clients browse, for instance.

@@ -15,18 +15,20 @@ from pathlib import Path
 from unittest.mock import patch
 
 from media_tool.lookup import LookupCancelled, MediaLookupError, ProviderMatch
-from media_tool.naming import TitleMetadata
+from media_tool.naming import RenameOperation, RenamePlan, TitleMetadata
 from media_tool.prepare import MediaTarget
 from media_tool.rename_workflow import (
     build_organization_plan,
     cached_lookup,
     confirm_rename,
+    directory_held_by_working_directory,
     lookup_reporter,
     lookup_service,
     preview_directory,
     preview_path,
     select_provider_match,
     validate_lookup_arguments,
+    working_directory_message,
 )
 
 
@@ -308,6 +310,73 @@ class OrganizationPlanningTests(unittest.TestCase):
         self.assertIsNone(result)
         self.assertIn("cannot configure lookup", stderr.getvalue())
         self.assertIn("missing credentials", stderr.getvalue())
+
+
+class WorkingDirectoryTests(unittest.TestCase):
+    """Windows cannot rename the directory a process is running in."""
+
+    @staticmethod
+    def plan(source: Path) -> RenamePlan:
+        return RenamePlan(
+            operations=(),
+            errors=(),
+            directory_operations=(
+                RenameOperation(
+                    source=source,
+                    destination=source.with_name("Show (2020)"),
+                ),
+            ),
+        )
+
+    def test_windows_reports_a_rename_of_the_working_directory(self) -> None:
+        show = Path("/library/Show")
+        with patch("media_tool.rename_workflow.sys.platform", "win32"):
+            self.assertEqual(
+                directory_held_by_working_directory(self.plan(show), show),
+                show,
+            )
+
+    def test_windows_reports_a_rename_above_the_working_directory(self) -> None:
+        show = Path("/library/Show")
+        with patch("media_tool.rename_workflow.sys.platform", "win32"):
+            self.assertEqual(
+                directory_held_by_working_directory(
+                    self.plan(show),
+                    show / "Season 1",
+                ),
+                show,
+            )
+
+    def test_windows_allows_a_rename_from_outside(self) -> None:
+        show = Path("/library/Show")
+        with patch("media_tool.rename_workflow.sys.platform", "win32"):
+            for outside in (show.parent, Path("/library/Other")):
+                with self.subTest(outside=outside):
+                    self.assertIsNone(
+                        directory_held_by_working_directory(
+                            self.plan(show),
+                            outside,
+                        )
+                    )
+
+    def test_other_platforms_rename_the_working_directory_freely(self) -> None:
+        show = Path("/library/Show")
+        for platform in ("linux", "darwin"):
+            with self.subTest(platform=platform):
+                with patch("media_tool.rename_workflow.sys.platform", platform):
+                    self.assertIsNone(
+                        directory_held_by_working_directory(
+                            self.plan(show),
+                            show,
+                        )
+                    )
+
+    def test_message_shows_how_to_run_from_outside(self) -> None:
+        show = Path("/library/Show")
+        message = working_directory_message(show)
+        self.assertIn("cannot rename 'Show' from inside it", message)
+        self.assertIn(f'cd "{show.parent}"', message)
+        self.assertIn('"Show"', message.splitlines()[-1])
 
 
 if __name__ == "__main__":

@@ -215,6 +215,43 @@ def portable_names_requested(arguments: argparse.Namespace) -> bool:
     return sys.platform == "win32"
 
 
+def directory_held_by_working_directory(
+    plan: RenamePlan,
+    working_directory: Path | None = None,
+) -> Path | None:
+    """Return the directory a plan would move out from under this process.
+
+    Windows keeps a process's working directory open, so renaming it, or
+    any directory above it, fails with a sharing violation. That used to
+    surface after the confirmation prompt as "the process cannot access
+    the file because it is being used by another process", which names
+    neither the process nor the way out. POSIX renames a working
+    directory freely, so this is ``None`` everywhere else.
+    """
+
+    if sys.platform != "win32":
+        return None
+    # Resolved so a short 8.3 spelling of the working directory still
+    # matches the resolved paths a plan is built from.
+    current = working_directory or Path.cwd().resolve()
+    for operation in plan.directory_operations:
+        if operation.source == current or operation.source in current.parents:
+            return operation.source
+    return None
+
+
+def working_directory_message(directory: Path) -> str:
+    """Explain why ``directory`` cannot be renamed from inside it."""
+
+    return (
+        f"error: cannot rename {directory.name!r} from inside it: Windows "
+        "locks the directory a program is running in\n"
+        "Run from outside the directory and pass it as the target instead:\n"
+        f'  cd "{directory.parent}"\n'
+        f'  ... "{directory.name}"'
+    )
+
+
 def build_organization_plan(
     arguments: argparse.Namespace,
     target: MediaTarget,
@@ -296,6 +333,10 @@ def build_organization_plan(
     if plan.errors:
         for error in plan.errors:
             print(f"error: {error}", file=sys.stderr)
+        return None
+    held = directory_held_by_working_directory(plan)
+    if held is not None:
+        print(working_directory_message(held), file=sys.stderr)
         return None
     return plan, organizer
 
