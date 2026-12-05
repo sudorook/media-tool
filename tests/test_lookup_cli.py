@@ -25,7 +25,7 @@ from media_tool.naming import (
 )
 from media_tool.rename_workflow import select_provider_match
 from tests.support import FakeLookupService as _FakeLookupService
-from tests.support import cli_io
+from tests.support import cli_io, entry_named
 
 
 class FakeLookupService(_FakeLookupService):
@@ -182,7 +182,8 @@ class RenameRollbackTests(CliHarness):
             self.assertEqual(status, 1)
             self.assertIn("Rolled back completed renames.", stderr)
             self.assertEqual(source.read_bytes(), b"episode")
-            self.assertFalse((root / "Show S01E01.mkv").exists())
+            self.assertTrue(entry_named(root, "Show s01e01.mkv"))
+            self.assertFalse(entry_named(root, "Show S01E01.mkv"))
 
     def test_failed_rename_removes_created_destination_parents(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

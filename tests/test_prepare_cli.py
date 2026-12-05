@@ -1795,6 +1795,7 @@ class RollbackTests(PrepareHarness):
                 (root / name).write_bytes(data)
             failed_source = root / "Show s01e02.mkv"
             original_rename = Path.rename
+            original_replace = os.replace
 
             def interrupt_second(
                 source: Path,
@@ -1804,7 +1805,22 @@ class RollbackTests(PrepareHarness):
                     raise KeyboardInterrupt
                 original_rename(source, destination)
 
-            with patch.object(Path, "rename", new=interrupt_second):
+            # Where the filesystem folds case these renames change
+            # capitalisation only, and the executor makes those with
+            # os.replace rather than Path.rename. Interrupting one call
+            # alone left the other filesystem's run uninterrupted.
+            def interrupt_second_replace(
+                source: str | os.PathLike[str],
+                destination: str | os.PathLike[str],
+            ) -> None:
+                if Path(source) == failed_source:
+                    raise KeyboardInterrupt
+                original_replace(source, destination)
+
+            with (
+                patch.object(Path, "rename", new=interrupt_second),
+                patch.object(os, "replace", new=interrupt_second_replace),
+            ):
                 status, _, stderr = self.run_cli(
                     root,
                     ["--type", "tv"],
@@ -1816,7 +1832,7 @@ class RollbackTests(PrepareHarness):
             for name, data in originals.items():
                 self.assertEqual((root / name).read_bytes(), data)
             self.assertFalse(entry_named(root, "Show S01E01.mkv"))
-            self.assertFalse((root / "Show S01E02.mkv").exists())
+            self.assertFalse(entry_named(root, "Show S01E02.mkv"))
 
     def test_canonicalized_season_target_uses_stable_backup_anchor(self) -> None:
         service = FakeLookupService(
