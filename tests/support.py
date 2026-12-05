@@ -141,6 +141,20 @@ def case_sensitive_filesystem(directory: Path) -> bool:
         probe.unlink()
 
 
+def entry_named(directory: Path, name: str) -> bool:
+    """Whether ``directory`` holds an entry spelled exactly ``name``.
+
+    Path.exists() cannot answer this where the filesystem folds case: a
+    file stored as "Show s01e01.mkv" answers to a query spelled "Show
+    S01E01.mkv", so asserting that a renamed name is absent passed on
+    Linux and failed on macOS while the code was behaving identically.
+    Comparing directory entries asks about the spelling actually on
+    disk, which is what those assertions mean.
+    """
+
+    return any(child.name == name for child in directory.iterdir())
+
+
 def alias_case_variant(first: Path, second: Path) -> None:
     """Make one file reachable under both spellings of its name.
 

@@ -44,8 +44,10 @@ from tests.support import (
     FakeLookupService as _FakeLookupService,
 )
 from tests.support import (
+    case_sensitive_filesystem,
     cli_io,
     embed_result,
+    entry_named,
     present,
     temp_output,
 )
@@ -356,6 +358,11 @@ class ConfirmationTests(PrepareHarness):
     def test_validation_error_aborts_before_prompt(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            if not case_sensitive_filesystem(root):
+                raise unittest.SkipTest(
+                    "filesystem folds case; two sources differing only by "
+                    "case cannot both exist"
+                )
             source = root / "Show s01e01.mkv"
             existing = root / "Show S01E01.mkv"
             source.write_bytes(b"source")
@@ -1555,7 +1562,8 @@ class FailureTests(PrepareHarness):
             self.assertEqual(status, 1)
             self.assertIn("unknown default language", stderr)
             self.assertEqual(source.read_bytes(), b"original")
-            self.assertFalse((root / "Show S01E01.mkv").exists())
+            self.assertTrue(entry_named(root, "Show s01e01.mkv"))
+            self.assertFalse(entry_named(root, "Show S01E01.mkv"))
             self.confirm.assert_not_called()
             self.strip.assert_not_called()
             self.embed.assert_not_called()
@@ -1718,7 +1726,7 @@ class RollbackTests(PrepareHarness):
             self.assertIn("Rolled back completed prepare stages", stderr)
             for name, data in originals.items():
                 self.assertEqual((root / name).read_bytes(), data)
-            self.assertFalse((root / "Show S01E01.mkv").exists())
+            self.assertFalse(entry_named(root, "Show S01E01.mkv"))
             self.assertFalse(tuple(root.parent.glob("backup_*")))
 
     def test_rollback_removes_retained_strip_backup(self) -> None:
@@ -1750,7 +1758,7 @@ class RollbackTests(PrepareHarness):
             self.assertIn("Rolled back completed prepare stages", stderr)
             self.assertEqual(source.read_bytes(), b"original")
             self.assertFalse(backup.exists())
-            self.assertFalse((root / "Show S01E01.mkv").exists())
+            self.assertFalse(entry_named(root, "Show S01E01.mkv"))
 
     def test_interrupt_during_stage_rolls_back(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1772,7 +1780,7 @@ class RollbackTests(PrepareHarness):
                 )
 
             self.assertEqual(source.read_bytes(), b"original")
-            self.assertFalse((root / "Show S01E01.mkv").exists())
+            self.assertFalse(entry_named(root, "Show S01E01.mkv"))
             self.assertFalse(tuple(root.parent.glob("backup_*")))
 
     def test_interrupt_during_rename_rolls_back_earlier_files(self) -> None:
@@ -1807,7 +1815,7 @@ class RollbackTests(PrepareHarness):
             self.assertIn("Rolled back completed renames", stderr)
             for name, data in originals.items():
                 self.assertEqual((root / name).read_bytes(), data)
-            self.assertFalse((root / "Show S01E01.mkv").exists())
+            self.assertFalse(entry_named(root, "Show S01E01.mkv"))
             self.assertFalse((root / "Show S01E02.mkv").exists())
 
     def test_canonicalized_season_target_uses_stable_backup_anchor(self) -> None:
@@ -1984,9 +1992,7 @@ class RollbackTests(PrepareHarness):
             self.assertIn("Rolled back completed prepare stages", stderr)
             for name, data in originals.items():
                 self.assertEqual((root / name).read_bytes(), data)
-            self.assertFalse(
-                (root / "Show S01E01.mkv").exists()
-            )
+            self.assertFalse(entry_named(root, "Show S01E01.mkv"))
 
     def test_mid_file_failure_after_directory_rename_restores_tree(self) -> None:
         service = FakeLookupService(
@@ -2057,7 +2063,7 @@ class RollbackTests(PrepareHarness):
             self.assertIn("Rolled back completed prepare stages", stderr)
             self.assertEqual(video.read_bytes(), b"original video")
             self.assertEqual(subtitle.read_bytes(), b"original subtitle")
-            self.assertFalse((root / "Show S01E01.mkv").exists())
+            self.assertFalse(entry_named(root, "Show S01E01.mkv"))
             self.assertFalse(
                 (subs / "Show S01E01.en.srt").exists()
             )
@@ -2373,7 +2379,7 @@ class RollbackTests(PrepareHarness):
             self.assertEqual(status, 1)
             self.assertIn("injected rename rollback failure", stderr)
             self.assertIn("backup directory retained:", stderr)
-            self.assertFalse(source.exists())
+            self.assertFalse(entry_named(root, "Show s01e01.mkv"))
             self.assertEqual(
                 (root / "Show S01E01.mkv").read_bytes(),
                 b"original",
@@ -2405,7 +2411,7 @@ class RollbackTests(PrepareHarness):
                 (backups[0] / "Show s01e01.mkv").read_bytes(),
                 b"original",
             )
-            self.assertTrue((root / "Show S01E01.mkv").exists())
+            self.assertTrue(entry_named(root, "Show S01E01.mkv"))
 
     def test_success_without_backup_removes_snapshot(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

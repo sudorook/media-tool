@@ -1016,6 +1016,11 @@ class RenamePlanTests(unittest.TestCase):
     def test_rejects_case_insensitive_duplicate_destinations(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            if not case_sensitive_filesystem(root):
+                raise unittest.SkipTest(
+                    "filesystem folds case; the second write would land "
+                    "on the first file instead of colliding with it"
+                )
             (root / "Movie.2020.en.srt").write_text("first", encoding="utf-8")
             (root / "movie.2020.en.srt").write_text("second", encoding="utf-8")
 
