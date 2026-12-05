@@ -39,7 +39,12 @@ from media_tool.naming import (
 )
 from media_tool.prepare_transaction import rollback_renames
 from media_tool.rename_workflow import portable_names_requested
-from tests.support import language_tag, present
+from tests.support import (
+    alias_case_variant,
+    case_sensitive_filesystem,
+    language_tag,
+    present,
+)
 
 
 class LanguageResolutionTests(unittest.TestCase):
@@ -1796,6 +1801,39 @@ class RenameExecutionTests(unittest.TestCase):
             self.assertEqual(first_source.read_text(encoding="utf-8"), "first")
             self.assertFalse((root / "Organized").exists())
 
+    def test_rollback_restores_a_case_only_rename(self) -> None:
+        """Rollback must undo a case-only rename, not refuse it.
+
+        The guard against clobbering whatever now occupies the original
+        name could not tell that apart from the renamed file itself when
+        the filesystem folds case, so every rollback after a case-only
+        rename failed with "destination already exists" and left the
+        file renamed.
+
+        Directory entries are left unasserted for the same reason the
+        execution test gives: a case-insensitive volume holds one entry
+        and respells it, while the hardlink that stands in for one here
+        leaves two, since POSIX rename on two links to a single inode is
+        defined to do nothing.
+        """
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Show s01e01.mkv"
+            source.write_bytes(b"episode")
+            destination = root / "Show S01E01.mkv"
+            alias_case_variant(source, destination)
+
+            operation = RenameOperation(
+                source=source,
+                destination=destination,
+            )
+            errors = rollback_renames((operation,), ())
+
+            self.assertEqual(errors, [])
+            self.assertTrue(source.exists())
+            self.assertEqual(source.read_bytes(), b"episode")
+
     def test_refuses_destination_created_after_validation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1923,7 +1961,7 @@ class CaseOnlyRenameTests(unittest.TestCase):
         upper = self.root / "FILM (2020).mkv"
         upper.write_bytes(b"video")
         lower = self.root / "Film (2020).mkv"
-        os.link(upper, lower)
+        alias_case_variant(upper, lower)
 
         self.assertTrue(is_case_only_rename(upper, lower))
         self.assertTrue(is_case_only_rename(lower, upper))
@@ -1933,8 +1971,15 @@ class CaseOnlyRenameTests(unittest.TestCase):
 
         Replacing one with the other would destroy a real file, so this
         must still be treated as a conflict.
+
+        Skipped where the filesystem folds case, since two distinct
+        files differing only by case cannot exist there to begin with.
         """
 
+        if not case_sensitive_filesystem(self.root):
+            raise unittest.SkipTest(
+                "filesystem folds case; the two spellings are one file"
+            )
         upper = self.root / "FILM (2020).mkv"
         upper.write_bytes(b"first")
         lower = self.root / "Film (2020).mkv"
@@ -1965,7 +2010,7 @@ class CaseOnlyRenameTests(unittest.TestCase):
         upper = self.root / "FILM (2020).mkv"
         upper.write_bytes(b"video")
         lower = self.root / "Film (2020).mkv"
-        os.link(upper, lower)
+        alias_case_variant(upper, lower)
 
         plan = build_rename_plan(
             self.root,
@@ -1985,7 +2030,7 @@ class CaseOnlyRenameTests(unittest.TestCase):
         upper = self.root / "FILM (2020).mkv"
         upper.write_bytes(b"video")
         lower = self.root / "Film (2020).mkv"
-        os.link(upper, lower)
+        alias_case_variant(upper, lower)
         other = self.root / "Other.2021.1080p.BluRay.x264-RELGROUP.mkv"
         other.write_bytes(b"video")
 
@@ -2034,7 +2079,7 @@ class CaseOnlyRenameTests(unittest.TestCase):
         upper = self.root / "FILM (2020).mkv"
         upper.write_bytes(b"video")
         lower = self.root / "Film (2020).mkv"
-        os.link(upper, lower)
+        alias_case_variant(upper, lower)
         plan = RenamePlan(
             operations=(
                 RenameOperation(source=upper, destination=lower),

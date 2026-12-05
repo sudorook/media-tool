@@ -125,6 +125,42 @@ def language_tag(value: str) -> LanguageTag:
     return resolved
 
 
+def case_sensitive_filesystem(directory: Path) -> bool:
+    """Whether ``directory`` tells two spellings of a name apart.
+
+    Probed rather than inferred from the platform: a Mac can hold a
+    case-sensitive volume and a Linux box a case-insensitive one, so the
+    filesystem under the fixtures is the only thing worth asking.
+    """
+
+    probe = directory / "CaseProbe"
+    probe.write_bytes(b"")
+    try:
+        return not (directory / "caseprobe").exists()
+    finally:
+        probe.unlink()
+
+
+def alias_case_variant(first: Path, second: Path) -> None:
+    """Make one file reachable under both spellings of its name.
+
+    A case-insensitive filesystem does this by itself -- the second
+    spelling already names the first file -- so creating one is all that
+    is needed. On a case-sensitive one the two are separate names, and a
+    hardlink makes them one file, which is what APFS and NTFS give
+    natively.
+
+    Calling os.link unconditionally is what broke the macOS run: the
+    second spelling already existed, so it raised FileExistsError and
+    the tests for case-insensitive behaviour could not run on a
+    case-insensitive filesystem.
+    """
+
+    if second.exists():
+        return
+    os.link(first, second)
+
+
 def temp_output(target: Path) -> Path:
     """Mirror the temporary destination the executors write to.
 

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import debugging
-from .naming import RenameOperation
+from .naming import RenameOperation, is_case_only_rename
 from .staging import claim_suffixed_path
 
 _CONTENT_COMPARE_LIMIT = 8 * 1024 * 1024
@@ -475,14 +475,27 @@ def rollback_renames(
         try:
             if not operation.destination.exists():
                 continue
-            if operation.source.exists() or operation.source.is_symlink():
+            # A case-only rename resolves to this very directory on a
+            # case-insensitive filesystem, so the guard below would read
+            # it as something already occupying the name and refuse to
+            # undo the move.
+            case_only = is_case_only_rename(
+                operation.destination,
+                operation.source,
+            )
+            if (
+                operation.source.exists() or operation.source.is_symlink()
+            ) and not case_only:
                 errors.append(
                     f"cannot restore {operation.source.name!r}: "
                     "destination already exists"
                 )
                 continue
             operation.source.parent.mkdir(parents=True, exist_ok=True)
-            operation.destination.rename(operation.source)
+            if case_only:
+                os.replace(operation.destination, operation.source)
+            else:
+                operation.destination.rename(operation.source)
         except OSError as error:
             errors.append(f"cannot restore {operation.source.name!r}: {error}")
     for operation in reversed(files):
@@ -493,14 +506,20 @@ def rollback_renames(
             )
             if not destination.exists():
                 continue
-            if operation.source.exists() or operation.source.is_symlink():
+            case_only = is_case_only_rename(destination, operation.source)
+            if (
+                operation.source.exists() or operation.source.is_symlink()
+            ) and not case_only:
                 errors.append(
                     f"cannot restore {operation.source.name!r}: "
                     "destination already exists"
                 )
                 continue
             operation.source.parent.mkdir(parents=True, exist_ok=True)
-            destination.rename(operation.source)
+            if case_only:
+                os.replace(destination, operation.source)
+            else:
+                destination.rename(operation.source)
         except OSError as error:
             errors.append(f"cannot restore {operation.source.name!r}: {error}")
     created = set(created_directories)
