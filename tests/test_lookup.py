@@ -2063,7 +2063,12 @@ class ConfigurationTests(unittest.TestCase):
             )
             with patch.dict(
                 os.environ,
-                credential_env(HOME=directory, XDG_CONFIG_HOME=None),
+                # Path.home() reads USERPROFILE on Windows, not HOME.
+                credential_env(
+                    HOME=directory,
+                    USERPROFILE=directory,
+                    XDG_CONFIG_HOME=None,
+                ),
                 clear=True,
             ):
                 service = create_lookup_service("movie", "tmdb")
