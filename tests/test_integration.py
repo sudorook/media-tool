@@ -17,6 +17,10 @@ from typing import Any
 from media_tool.metadata import StripOptions, build_strip_plan, execute_strip_plan
 from media_tool.subtitles import EmbedOptions, build_embed_plan, execute_embed_plan
 
+# One AAC frame at 44.1 kHz: the largest shift FFmpeg's timestamp
+# normalization can introduce for the fixture's audio track.
+_MAX_CHAPTER_SHIFT = 1024 / 44100
+
 
 class RealRemuxIntegrationTests(unittest.TestCase):
     @classmethod
@@ -338,6 +342,54 @@ class RealRemuxIntegrationTests(unittest.TestCase):
             if stream["codec_type"] == codec_type
         )
 
+    def assert_chapters_preserved(
+        self,
+        before: dict[str, Any],
+        after: dict[str, Any],
+    ) -> None:
+        """Require the chapter marks to survive a remux.
+
+        Count, order, titles and span are compared exactly. Start times
+        are allowed to move by up to one audio frame, because FFmpeg 8
+        shifts a remuxed file's timestamps by the encoder delay on the
+        first audio packet -- 1024 samples at 44.1 kHz for the AAC track
+        in the fixture -- and carries the chapters along with them,
+        where FFmpeg 9 leaves them alone. The strip command asks for
+        neither behaviour; it passes -c copy and takes what the muxer
+        does, so pinning the marks to one FFmpeg's choice tests the
+        muxer rather than this code.
+
+        A dropped, reordered, retitled or genuinely moved chapter still
+        fails.
+        """
+
+        original = before["chapters"]
+        stripped = after["chapters"]
+        self.assertEqual(len(stripped), len(original))
+        self.assertEqual(
+            [
+                chapter.get("tags", {}).get("title")
+                for chapter in stripped
+            ],
+            [
+                chapter.get("tags", {}).get("title")
+                for chapter in original
+            ],
+        )
+        for was, now in zip(original, stripped, strict=True):
+            was_start = float(was["start_time"])
+            now_start = float(now["start_time"])
+            self.assertAlmostEqual(
+                float(now["end_time"]) - now_start,
+                float(was["end_time"]) - was_start,
+                places=3,
+            )
+            self.assertLessEqual(
+                abs(now_start - was_start),
+                _MAX_CHAPTER_SHIFT,
+                f"chapter moved from {was_start} to {now_start}",
+            )
+
     def test_strip_preserves_streams_attachments_chapters_and_dispositions(
         self,
     ) -> None:
@@ -374,16 +426,7 @@ class RealRemuxIntegrationTests(unittest.TestCase):
             }
             self.assertNotIn("custom", tags)
             self.assertNotIn("encoder", tags)
-        self.assertEqual(
-            [
-                (chapter["start_time"], chapter["end_time"])
-                for chapter in after["chapters"]
-            ],
-            [
-                (chapter["start_time"], chapter["end_time"])
-                for chapter in before["chapters"]
-            ],
-        )
+        self.assert_chapters_preserved(before, after)
         self.assertEqual(
             after["chapters"][0]["tags"]["title"],
             "Chapter One",
