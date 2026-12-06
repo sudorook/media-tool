@@ -10,7 +10,7 @@
 }:
 python3Packages.buildPythonApplication {
   pname = "media-tool";
-  version = "0.7.1";
+  version = "0.7.2";
   pyproject = true;
 
   src = lib.fileset.toSource {
