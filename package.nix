@@ -10,7 +10,7 @@
 }: let
   # The last release. setuptools-scm reads the version from git tags, but
   # the source below has no .git, so it is passed in instead.
-  release = "0.7.2";
+  release = "0.8.0";
 
   # Built from a checkout, the commit is still known: read it from .git
   # and add it as a local version label, so `media-tool version` says
