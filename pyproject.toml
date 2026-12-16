@@ -3,12 +3,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools>=77", "setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "media-tool"
-version = "0.7.2"
+# From the git tag, via setuptools-scm: "0.7.2" on the tagged commit,
+# "0.7.3.devN+gHASH" past it. A build without .git (Nix) passes it in
+# through SETUPTOOLS_SCM_PRETEND_VERSION.
+dynamic = ["version"]
 description = "Normalize media filenames for Kodi and Jellyfin."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -63,6 +66,11 @@ media-tool = "media_tool.main:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools_scm]
+# Written at build time and read by media_tool.version, so an installed
+# copy knows its version without git.
+version_file = "src/media_tool/_version.py"
 
 [tool.ruff]
 line-length = 88

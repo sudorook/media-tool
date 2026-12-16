@@ -43,6 +43,10 @@ jobs:
         python: ["3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: https://code.forgejo.org/actions/checkout@v4
+        with:
+          # setuptools-scm takes the version from the tags, which a
+          # shallow clone does not have.
+          fetch-depth: 0
 
       - name: Install FFmpeg and ImageMagick
         run: |
@@ -62,6 +66,10 @@ jobs:
       image: python:3.13-bookworm
     steps:
       - uses: https://code.forgejo.org/actions/checkout@v4
+        with:
+          # setuptools-scm takes the version from the tags, which a
+          # shallow clone does not have.
+          fetch-depth: 0
 
       - name: Install the package and its dev tools
         run: python -m pip install --editable ".[dev]"

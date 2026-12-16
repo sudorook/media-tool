@@ -503,6 +503,23 @@ Tests that need FFmpeg or ImageMagick skip themselves when the binary is
 absent, so a green run on a machine without them is not a full run; the
 skip count is reported.
 
+### Versions and releases
+
+The version comes from git tags through `setuptools-scm`. A build of a tagged
+commit is that release, such as `0.7.2`, and a build past it names the distance
+and the commit, such as `0.7.3.dev4+gd13c6a5`. The build writes it to
+`src/media_tool/_version.py`, which is not tracked.
+
+`nix-build` has no `.git` to read tags from, so `package.nix` passes the
+version in: its `release` value, plus the commit when built from a checkout,
+such as `0.7.2+gd13c6a5`.
+
+To release, set `release` in `package.nix`, commit, and tag the commit:
+
+```bash
+git tag v0.7.3
+```
+
 ### Platform support
 
 Linux and macOS are supported. Windows is best effort: the code avoids

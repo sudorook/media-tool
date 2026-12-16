@@ -26,6 +26,10 @@ jobs:
         python: ["3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
+        with:
+          # setuptools-scm takes the version from the tags, which a
+          # shallow clone does not have.
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -49,6 +53,10 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # setuptools-scm takes the version from the tags, which a
+          # shallow clone does not have.
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -72,6 +80,10 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
+        with:
+          # setuptools-scm takes the version from the tags, which a
+          # shallow clone does not have.
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -90,6 +102,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # setuptools-scm takes the version from the tags, which a
+          # shallow clone does not have.
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
