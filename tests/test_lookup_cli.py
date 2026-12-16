@@ -635,7 +635,7 @@ class TvshowTargetTests(CliHarness):
             )
 
             self.assertEqual(status, 0, stderr)
-            season = root / "Show" / "Season 1"
+            season = root / "Show" / "Season 01"
             self.assertEqual(
                 (season / "Show S01E02.mkv").read_bytes(),
                 b"video",
@@ -645,7 +645,7 @@ class TvshowTargetTests(CliHarness):
                 b"subtitle",
             )
             self.confirm.assert_called_once()
-            self.assertIn("Show/Season 1/Show S01E02.mkv", stdout)
+            self.assertIn("Show/Season 01/Show S01E02.mkv", stdout)
 
     def test_reuses_existing_show_root(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -662,7 +662,7 @@ class TvshowTargetTests(CliHarness):
 
             self.assertEqual(status, 0, stderr)
             self.assertEqual(
-                (show / "Season 2" / "Show S02E01.mkv").read_bytes(),
+                (show / "Season 02" / "Show S02E01.mkv").read_bytes(),
                 b"video",
             )
             self.assertFalse((show / "Show").exists())
@@ -686,15 +686,15 @@ class TvshowTargetTests(CliHarness):
             self.assertEqual(status, 0, stderr)
             self.assertFalse(loose.exists())
             self.assertEqual(
-                (root / "Show" / "Specials" / "Show S00E01.mkv").read_bytes(),
+                (root / "Show" / "Season 00" / "Show S00E01.mkv").read_bytes(),
                 b"special",
             )
             self.assertEqual(
-                (root / "Show" / "Season 1" / "Show S01E01.mkv").read_bytes(),
+                (root / "Show" / "Season 01" / "Show S01E01.mkv").read_bytes(),
                 b"first",
             )
             self.assertEqual(
-                (root / "Show" / "Season 2" / "Show S02E01.mkv").read_bytes(),
+                (root / "Show" / "Season 02" / "Show S02E01.mkv").read_bytes(),
                 b"second",
             )
             self.confirm.assert_called_once()
@@ -719,7 +719,7 @@ class TvshowTargetTests(CliHarness):
     def test_canonical_layout_needs_no_prompt(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            season = root / "Show" / "Season 1"
+            season = root / "Show" / "Season 01"
             season.mkdir(parents=True)
             video = season / "Show S01E01.mkv"
             video.write_bytes(b"video")
@@ -733,6 +733,39 @@ class TvshowTargetTests(CliHarness):
             self.assertEqual(status, 0, stderr)
             self.confirm.assert_not_called()
             self.assertEqual(video.read_bytes(), b"video")
+
+    def test_second_run_over_organized_seasons_changes_nothing(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Show.S00E01.mkv").write_bytes(b"special")
+            (root / "Show.S01E01.mkv").write_bytes(b"first")
+            (root / "Show.S2026E14.mkv").write_bytes(b"dated")
+
+            status, _, stderr = self.run_cli(root, ["--type", "tvshow"])
+            self.assertEqual(status, 0, stderr)
+            show = root / "Show"
+            self.assertEqual(
+                sorted(child.name for child in show.iterdir()),
+                ["Season 00", "Season 01", "Season 2026"],
+            )
+
+            status, _, stderr = self.run_cli(root, ["--type", "tvshow"])
+            self.assertEqual(status, 0, stderr)
+            self.confirm.assert_not_called()
+            self.assertEqual(
+                (show / "Season 00" / "Show S00E01.mkv").read_bytes(),
+                b"special",
+            )
+            self.assertEqual(
+                (show / "Season 01" / "Show S01E01.mkv").read_bytes(),
+                b"first",
+            )
+            self.assertEqual(
+                (show / "Season 2026" / "Show S2026E14.mkv").read_bytes(),
+                b"dated",
+            )
 
     def test_lookup_corrected_show_name_controls_folder(self) -> None:
         service = FakeLookupService(
@@ -756,7 +789,7 @@ class TvshowTargetTests(CliHarness):
                 (
                     root
                     / "Official Show (2021)"
-                    / "Season 1"
+                    / "Season 01"
                     / "Official Show (2021) S01E01 - Pilot.mkv"
                 ).read_bytes(),
                 b"video",
@@ -787,7 +820,7 @@ class TvshowTargetTests(CliHarness):
             self.assertEqual(
                 (
                     canonical
-                    / "Season 1"
+                    / "Season 01"
                     / "Show (2020) S01E01.mkv"
                 ).read_bytes(),
                 b"video",

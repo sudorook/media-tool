@@ -404,7 +404,7 @@ class TvshowPrepareTests(PrepareHarness):
             )
 
             self.assertEqual(status, 0, stderr)
-            season = root / "Show" / "Season 1"
+            season = root / "Show" / "Season 01"
             expected = season / "Show S01E02.mkv"
             self.assertEqual(
                 observed,
@@ -1097,7 +1097,7 @@ class SubtitleFlowTests(PrepareHarness):
                 episode = plan.video.name.rsplit("E", 1)[1].split(".", 1)[0]
                 self.assertEqual(
                     plan.video.parent,
-                    canonical / "Season 3",
+                    canonical / "Season 03",
                 )
                 self.assertEqual(
                     [source.path.name for source in plan.sources],
@@ -1161,7 +1161,7 @@ class SubtitleFlowTests(PrepareHarness):
             for plan in plans:
                 self.assertEqual(
                     plan.video.parent,
-                    root / "Example Anthology (1988) [tvdbid-42]" / "Season 1",
+                    root / "Example Anthology (1988) [tvdbid-42]" / "Season 01",
                 )
                 self.assertEqual(
                     {
@@ -1292,7 +1292,7 @@ class SubtitleFlowTests(PrepareHarness):
                 episode = name.split("E", 1)[1].split(".", 1)[0]
                 self.assertEqual(
                     plan.video.parent,
-                    root / "Show" / "Season 1",
+                    root / "Show" / "Season 01",
                 )
                 self.assertEqual(
                     [source.path.name for source in plan.sources],
@@ -1857,7 +1857,7 @@ class RollbackTests(PrepareHarness):
             self.assertEqual(status, 0, stderr)
             canonical = parent / "Show (2020) [tvdbid-42]"
             prepared = (
-                canonical / "Season 1" / "Show (2020) S01E01.mkv"
+                canonical / "Season 01" / "Show (2020) S01E01.mkv"
             )
             self.assertEqual(prepared.read_bytes(), b"original")
             self.assertFalse((parent / "Show").exists())
@@ -1888,7 +1888,7 @@ class RollbackTests(PrepareHarness):
             self.assertEqual(first_status, 0, first_stderr)
 
             canonical = parent / "Show (2020) [tvdbid-42]"
-            prepared = canonical / "Season 1" / "Show (2020) S01E01.mkv"
+            prepared = canonical / "Season 01" / "Show (2020) S01E01.mkv"
             second_status, _, second_stderr = self.run_cli(
                 parent,
                 ["--type", "tvshow", "--lookup", "--keep", str(canonical)],

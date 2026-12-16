@@ -36,11 +36,11 @@ class DestinationTests(unittest.TestCase):
                 destination,
                 root
                 / "Show (2020)"
-                / "Season 1"
+                / "Season 01"
                 / "Show (2020) S01E02 - Title.mkv",
             )
 
-    def test_uses_specials_directory_for_season_zero(self) -> None:
+    def test_uses_season_00_for_season_zero(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             organizer = TvshowOrganizer(root)
@@ -52,7 +52,7 @@ class DestinationTests(unittest.TestCase):
 
             self.assertTrue(is_season_directory("Specials"))
             self.assertTrue(is_season_directory("specials"))
-            self.assertEqual(destination.parent, root / "Show" / "Specials")
+            self.assertEqual(destination.parent, root / "Show" / "Season 00")
 
     def test_specials_directory_inherits_show_title_for_lookup(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -88,7 +88,7 @@ class DestinationTests(unittest.TestCase):
             self.assertEqual(
                 plan.operations[0].destination,
                 canonical
-                / "Specials"
+                / "Season 00"
                 / "Example Mystery (1969) S00E01 Pilot.mkv",
             )
 
@@ -136,7 +136,7 @@ class DestinationTests(unittest.TestCase):
             self.assertEqual(
                 plan.operations[0].destination,
                 canonical
-                / "Specials"
+                / "Season 00"
                 / "Example Mystery (1969) S00E04 - Example Interview.mkv",
             )
 
@@ -174,7 +174,7 @@ class DestinationTests(unittest.TestCase):
                 plan.operations[0].destination,
                 parent
                 / "Example Minister [tvdbid-90009]"
-                / "Season 1"
+                / "Season 01"
                 / "Example Minister S01E01 - Open Example.mkv",
             )
 
@@ -224,7 +224,7 @@ class DestinationTests(unittest.TestCase):
                 expected_name = f"Example Explorer (1982) S01E0{part}.mkv"
                 self.assertEqual(
                     destinations[source.name],
-                    canonical / "Season 1" / expected_name,
+                    canonical / "Season 01" / expected_name,
                 )
 
     @needs_literal_names
@@ -261,7 +261,7 @@ class DestinationTests(unittest.TestCase):
             canonical = parent / f"{show_name} [tvdbid-888]"
             self.assertEqual(
                 plan.operations[0].destination,
-                canonical / "Season 1" / f"{show_name} S01E01.mkv",
+                canonical / "Season 01" / f"{show_name} S01E01.mkv",
             )
 
     def test_episode_separator_is_normalized_before_lookup(self) -> None:
@@ -269,7 +269,7 @@ class DestinationTests(unittest.TestCase):
             parent = Path(directory)
             show_name = "Example Family (2000)"
             root = parent / show_name
-            season = root / "Season 1"
+            season = root / "Season 01"
             season.mkdir(parents=True)
             source = season / f"{show_name} - S01E01 - Pilot.mkv"
             source.write_bytes(b"video")
@@ -298,7 +298,7 @@ class DestinationTests(unittest.TestCase):
             canonical = parent / f"{show_name} [tvdbid-999]"
             self.assertEqual(
                 plan.operations[0].destination,
-                canonical / "Season 1" / f"{show_name} S01E01 - Pilot.mkv",
+                canonical / "Season 01" / f"{show_name} S01E01 - Pilot.mkv",
             )
 
     def test_moves_subtitles_and_audio_with_the_episode(self) -> None:
@@ -319,7 +319,7 @@ class DestinationTests(unittest.TestCase):
             self.assertEqual(subtitle.parent, audio.parent)
             self.assertEqual(
                 subtitle.parent,
-                root / "Show (2020)" / "Season 1",
+                root / "Show (2020)" / "Season 01",
             )
 
     def test_language_only_subtitles_follow_unique_episode(self) -> None:
@@ -377,7 +377,7 @@ class DestinationTests(unittest.TestCase):
                 self.assertEqual(
                     destinations[f"{code}.srt"],
                     show_root
-                    / "Season 1"
+                    / "Season 01"
                     / f"Example Anthology (1988) S01E01.{language}.srt",
                 )
 
@@ -458,13 +458,13 @@ class DestinationTests(unittest.TestCase):
 
             self.assertEqual(
                 destination,
-                root / "Show (2020)" / "Season 1" / "Show (2020) S01E01.mkv",
+                root / "Show (2020)" / "Season 01" / "Show (2020) S01E01.mkv",
             )
 
     def test_reuses_show_parent_from_season_root(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            season_root = root / "Show (2020)" / "Season 1"
+            season_root = root / "Show (2020)" / "Season 01"
             season_root.mkdir(parents=True)
             source = season_root / "Show.S02E01.mkv"
             source.write_bytes(b"video")
@@ -478,7 +478,7 @@ class DestinationTests(unittest.TestCase):
 
             self.assertEqual(
                 destination,
-                root / "Show (2020)" / "Season 2" / "Show (2020) S02E01.mkv",
+                root / "Show (2020)" / "Season 02" / "Show (2020) S02E01.mkv",
             )
 
     def test_reuses_show_parent_from_year_season_root(self) -> None:
@@ -577,7 +577,7 @@ class DestinationTests(unittest.TestCase):
                 for source, filename in expected.items():
                     self.assertEqual(
                         destinations[source],
-                        canonical / "Season 3" / filename,
+                        canonical / "Season 03" / filename,
                     )
 
     def test_release_root_season_hint_is_not_inferred(self) -> None:
@@ -656,7 +656,7 @@ class DestinationTests(unittest.TestCase):
 
             self.assertFalse(root.exists())
             self.assertEqual(
-                (canonical / "Season 1" / "Show (2020) S01E01.mkv").read_bytes(),
+                (canonical / "Season 01" / "Show (2020) S01E01.mkv").read_bytes(),
                 b"video",
             )
 
@@ -664,7 +664,7 @@ class DestinationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             parent = Path(directory)
             root = parent / "Show (2020) [tvdbid=123]"
-            season = root / "Season 1"
+            season = root / "Season 01"
             season.mkdir(parents=True)
             video = season / "Show S01E01.mkv"
             video.write_bytes(b"video")
@@ -683,7 +683,7 @@ class DestinationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             library = Path(directory) / "library"
             show = library / "Show (2020) [tvdbid-123]"
-            season = show / "Season 1"
+            season = show / "Season 01"
             season.mkdir(parents=True)
             video = season / "Show.2020.S01E01.mkv"
             video.write_bytes(b"video")
@@ -704,7 +704,7 @@ class DestinationTests(unittest.TestCase):
             self.assertEqual(plan.directory_operations, ())
             self.assertEqual(
                 plan.operations[0].destination,
-                show / "Season 1" / "Show (2020) S01E01.mkv",
+                show / "Season 01" / "Show (2020) S01E01.mkv",
             )
 
     def test_library_root_reuses_each_tagged_show_folder(self) -> None:
@@ -718,7 +718,7 @@ class DestinationTests(unittest.TestCase):
             }
             sources: list[Path] = []
             for show_name, filename in shows.items():
-                season = library / show_name / "Season 1"
+                season = library / show_name / "Season 01"
                 season.mkdir(parents=True)
                 source = season / filename
                 source.write_bytes(b"video")
@@ -751,8 +751,8 @@ class DestinationTests(unittest.TestCase):
                     for destination in destinations.values()
                 },
                 {
-                    library / "First Show (2020) [tvdbid-111]" / "Season 1",
-                    library / "Second Show (2021) [tvdbid-222]" / "Season 1",
+                    library / "First Show (2020) [tvdbid-111]" / "Season 01",
+                    library / "Second Show (2021) [tvdbid-222]" / "Season 01",
                 },
             )
 
@@ -762,7 +762,7 @@ class DestinationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             library = Path(directory) / "library"
             show = library / "Show (2020) [tvdbid-123]"
-            season = show / "Season 1"
+            season = show / "Season 01"
             season.mkdir(parents=True)
             video = season / "Show.2020.S01E02.mkv"
             video.write_bytes(b"video")
@@ -789,7 +789,7 @@ class DestinationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             parent = Path(directory)
             show = parent / "Show (2020) [tvdbid-123]"
-            season = show / "Season 1"
+            season = show / "Season 01"
             season.mkdir(parents=True)
             video = season / "Show.2020.S02E01.mkv"
             video.write_bytes(b"video")
@@ -810,7 +810,7 @@ class DestinationTests(unittest.TestCase):
             self.assertEqual(plan.directory_operations, ())
             self.assertEqual(
                 plan.operations[0].destination,
-                show / "Season 2" / "Show (2020) S02E01.mkv",
+                show / "Season 02" / "Show (2020) S02E01.mkv",
             )
 
     def test_root_rename_failure_changes_no_files(self) -> None:
@@ -864,7 +864,7 @@ class ExecutionTests(unittest.TestCase):
 
             self.assertEqual(len(completed), 2)
             self.assertFalse(old.exists())
-            season = root / "Show" / "Season 1"
+            season = root / "Show" / "Season 01"
             self.assertEqual(
                 (season / "Show S01E01.mkv").read_bytes(),
                 b"video",
@@ -914,14 +914,14 @@ class ExecutionTests(unittest.TestCase):
             organizer.execute(plan)
 
             self.assertTrue(root.is_dir())
-            self.assertTrue((root / "Show" / "Season 1").is_dir())
+            self.assertTrue((root / "Show" / "Season 01").is_dir())
 
     def test_rejects_existing_destination_before_changes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             video = root / "Show.S01E01.mkv"
             video.write_bytes(b"video")
-            destination = root / "Show" / "Season 1" / "Show S01E01.mkv"
+            destination = root / "Show" / "Season 01" / "Show S01E01.mkv"
             destination.parent.mkdir(parents=True)
             destination.write_bytes(b"existing")
             organizer = TvshowOrganizer(root)
@@ -936,6 +936,130 @@ class ExecutionTests(unittest.TestCase):
             self.assertTrue(plan.errors)
             self.assertEqual(video.read_bytes(), b"video")
             self.assertEqual(destination.read_bytes(), b"existing")
+
+
+class SeasonFolderTests(unittest.TestCase):
+    """Season folders follow Jellyfin's documented ``Season NN`` form."""
+
+    def destination_parent(self, root: Path, filename: str) -> Path:
+        return (
+            TvshowOrganizer(root)
+            .destination(root / filename, filename)
+            .path.parent
+        )
+
+    def test_numbered_seasons_are_padded(self) -> None:
+        cases = {
+            "Show S00E01.mkv": "Season 00",
+            "Show S01E01.mkv": "Season 01",
+            "Show S09E01.mkv": "Season 09",
+            "Show S10E01.mkv": "Season 10",
+            "Show S99E01.mkv": "Season 99",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for filename, season in cases.items():
+                with self.subTest(filename=filename):
+                    self.assertEqual(
+                        self.destination_parent(root, filename),
+                        root / "Show" / season,
+                    )
+
+    def test_year_numbered_seasons_keep_the_year(self) -> None:
+        cases = {
+            "Show S1999E01.mkv": "Season 1999",
+            "Show S2026E14 - Episode Title.mkv": "Season 2026",
+            "Show S00E03.mkv": "Season 00",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for filename, season in cases.items():
+                with self.subTest(filename=filename):
+                    self.assertEqual(
+                        self.destination_parent(root, filename),
+                        root / "Show" / season,
+                    )
+
+    def test_unpadded_and_specials_folders_move_to_padded_ones(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            show = root / "Show"
+            files = {
+                show / "Specials" / "Show S00E01.mkv": "Season 00",
+                show / "Season 1" / "Show S01E01.mkv": "Season 01",
+                show / "Season 1" / "Show S01E01.en.srt": "Season 01",
+                show / "Season 2" / "Show S02E01.mkv": "Season 02",
+                show / "Season 10" / "Show S10E01.mkv": "Season 10",
+                show / "Season 1999" / "Show S1999E01.mkv": "Season 1999",
+            }
+            for path in files:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(path.name, encoding="utf-8")
+            organizer = TvshowOrganizer(root)
+            plan = build_rename_plan(
+                root,
+                is_tv=True,
+                sources=tuple(files),
+                destination_builder=organizer.destination,
+                context_fallback=organizer.episode_context,
+            )
+
+            self.assertFalse(plan.errors, plan.errors)
+            self.assertEqual(
+                {operation.source: operation.destination
+                 for operation in plan.operations},
+                {
+                    path: show / season / path.name
+                    for path, season in files.items()
+                    if path.parent.name != season
+                },
+            )
+
+            organizer.execute(plan)
+
+            for path, season in files.items():
+                with self.subTest(path=path):
+                    moved = show / season / path.name
+                    self.assertEqual(
+                        moved.read_text(encoding="utf-8"),
+                        path.name,
+                    )
+            self.assertEqual(
+                sorted(child.name for child in show.iterdir()),
+                [
+                    "Season 00",
+                    "Season 01",
+                    "Season 02",
+                    "Season 10",
+                    "Season 1999",
+                ],
+            )
+
+    def test_padded_layout_is_left_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            show = root / "Show"
+            sources = (
+                show / "Season 00" / "Show S00E01.mkv",
+                show / "Season 01" / "Show S01E01.mkv",
+                show / "Season 01" / "Show S01E01.en.srt",
+                show / "Season 12" / "Show S12E01.mkv",
+                show / "Season 2026" / "Show S2026E14.mkv",
+            )
+            for path in sources:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"data")
+            organizer = TvshowOrganizer(root)
+            plan = build_rename_plan(
+                root,
+                is_tv=True,
+                sources=sources,
+                destination_builder=organizer.destination,
+                context_fallback=organizer.episode_context,
+            )
+
+            self.assertFalse(plan.errors, plan.errors)
+            self.assertEqual(plan.operations, ())
 
 
 if __name__ == "__main__":

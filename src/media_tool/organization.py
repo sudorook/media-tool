@@ -196,6 +196,18 @@ def existing_identity_directory(
     return None
 
 
+def season_folder_name(season: int) -> str:
+    """Return the Jellyfin season folder name for ``season``.
+
+    Jellyfin's documentation names specials ``Season 00`` and asks for
+    season numbers padded to the same width. Two digits covers numbered
+    seasons; year-numbered seasons, like ``Season 2026``, are already
+    four.
+    """
+
+    return f"Season {season:02d}"
+
+
 def is_season_directory(name: str) -> bool:
     """Whether a directory name denotes a season, including Specials."""
 
@@ -205,7 +217,7 @@ def is_season_directory(name: str) -> bool:
 def season_directory_number(name: str) -> int | None:
     """Return the season a directory name denotes, or ``None``.
 
-    "Specials" is season 0, matching the layout Jellyfin expects.
+    "Specials" is season 0, as Jellyfin shows that season.
     """
 
     match = _SEASON_DIRECTORY_RE.fullmatch(name)
@@ -261,8 +273,7 @@ class FolderOrganizer:
     ) -> PlannedDestination:
         destination = self._destination_root(folder)
         if season is not None:
-            season_folder = "Specials" if season == 0 else f"Season {season}"
-            destination = destination / season_folder
+            destination = destination / season_folder_name(season)
         destination = destination / filename
         validate_destination_parent(destination.parent)
         return PlannedDestination(

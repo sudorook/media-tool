@@ -27,6 +27,7 @@ from media_tool.organization import (
     organization_folder,
     provider_tag,
     season_directory_number,
+    season_folder_name,
     strip_provider_tags,
     title_matches_directory,
     validate_destination_parent,
@@ -194,6 +195,10 @@ class SeasonDirectoryTests(unittest.TestCase):
             "Series 4": 4,
             "S2026": 2026,
             "Specials": 0,
+            "Season 00": 0,
+            "Season 01": 1,
+            "Season 10": 10,
+            "Season 1999": 1999,
         }
         for name, number in cases.items():
             with self.subTest(name=name):
@@ -204,6 +209,40 @@ class SeasonDirectoryTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertFalse(is_season_directory(name))
                 self.assertIsNone(season_directory_number(name))
+
+    def test_season_folder_names_are_padded_to_two_digits(self) -> None:
+        cases = {
+            0: "Season 00",
+            1: "Season 01",
+            9: "Season 09",
+            10: "Season 10",
+            99: "Season 99",
+            100: "Season 100",
+            1999: "Season 1999",
+            2026: "Season 2026",
+        }
+        for season, name in cases.items():
+            with self.subTest(season=season):
+                self.assertEqual(season_folder_name(season), name)
+
+    def test_season_folder_names_parse_back_to_their_season(self) -> None:
+        for season in (*range(100), 1969, 1999, 2000, 2026):
+            with self.subTest(season=season):
+                name = season_folder_name(season)
+                self.assertTrue(is_season_directory(name))
+                self.assertEqual(season_directory_number(name), season)
+
+    def test_season_folder_names_sort_in_season_order(self) -> None:
+        # Padding lets plain name sorting, as in file browsers, list
+        # Season 02 before Season 10.
+        seasons = list(range(100))
+        names = [season_folder_name(season) for season in seasons]
+        self.assertEqual(sorted(names), names)
+        years = [1999, 2000, 2015, 2026]
+        self.assertEqual(
+            sorted(season_folder_name(year) for year in years),
+            [season_folder_name(year) for year in years],
+        )
 
 
 class ExecutionSafetyTests(unittest.TestCase):

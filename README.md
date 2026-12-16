@@ -339,16 +339,20 @@ episode files without moving them:
 
 ```text
 Show (2020) [tvdbid-123]/
-  Season 1/
+  Season 01/
     Show (2020) S01E02 - Episode Title.mkv
 ```
 
 That example assumes `--lookup`: the year, the provider identifier, and the
 episode title all come from a provider. Offline, the same file becomes
-`Show/Season 1/Show S01E02.mkv`.
+`Show/Season 01/Show S01E02.mkv`.
 
-Season 0 is placed in a `Specials` directory rather than `Season 0`, and an
-existing `Specials` directory is recognized as such.
+Season directories follow Jellyfin's documented form: `Season` and the season
+number padded to two digits, so specials go in `Season 00` and the first
+season in `Season 01`. Seasons numbered by year keep the year, as in
+`Season 2026`. Existing season directories in other spellings, such as
+`Season 1`, `S01` or `Specials`, are still read for their season number, and
+their episodes are moved into the padded directory.
 
 The movie version label includes the video resolution and, when a default audio
 stream is available, its channel layout. A trailing `+` means at least one other
