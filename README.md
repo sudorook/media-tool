@@ -254,6 +254,37 @@ TVDB TV lookups prefer English series and episode titles. When TVDB has no
 English translation, Media Tool uses the provider's original-language metadata
 instead. Search-result labels are not translated.
 
+### Episodes without SxxEyy
+
+Episodes downloaded from a broadcaster's or channel's own site often carry no
+episode number, only the series and episode titles:
+
+```text
+EXAMPLE SERIES - Example Episode [1234567890].mp4
+Example Episode ｜ Example Channel Show [ExAmPlE0001].mkv
+```
+
+In TV modes the trailing site id is dropped and both titles are kept, joined
+with ` - `. With `--lookup` and TVDB, Media Tool reads the name as series and
+episode at each ` - `, in both orders, because sites put the series on either
+side. It then looks for a TVDB series with a closely matching name and compares
+the episode title with every episode of that series, across all seasons:
+
+```text
+Example Series (1983) S2024E09 - Example Episode.mp4
+Example Channel Show (2023) S01E30 - Example Episode.mkv
+```
+
+Both comparisons ignore case, accents and punctuation, and tolerate small
+differences, so `Example Quest Two` finds `Example Quest: Two`. One
+clear match is used directly. When several episodes match about as well, or the
+best match is only close, they are listed and you pick one by number. An empty
+answer leaves that file as it is.
+
+A file with no matching episode is left under its original name with a warning,
+and the other files are still renamed. Matching by title needs TVDB. With
+`--provider tmdb` or the web fallback alone, such files are skipped.
+
 ## Portable names
 
 By default the literal title is used, because that is the correct name:
