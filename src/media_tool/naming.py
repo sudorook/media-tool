@@ -70,6 +70,11 @@ _PROVIDER_SEPARATOR_RE = re.compile(r"[/\\]")
 _TOKEN_RE = re.compile(r"\[[^\]]*\]|\([^()]*\)|[^\s._\-\[\]()]+")
 _EPISODE_PREFIX_RE = re.compile(r"^S\d+E\d+(?=\s|$)", re.IGNORECASE)
 _YOUTUBE_ID_SUFFIX_RE = re.compile(r"\s*\[[A-Za-z0-9_-]{11}\]\s*$")
+# yt-dlp's default template appends the site's video id in brackets. A
+# YouTube id has its own shape above; other sites use a long decimal
+# number. Six digits or more, so a bracketed year or a short
+# release number is not mistaken for one.
+_NUMERIC_ID_SUFFIX_RE = re.compile(r"\s*\[\d{6,}\]\s*$")
 _YOUTUBE_SEPARATOR = "｜"
 _YOUTUBE_DIRECTOR_RE = re.compile(r"\s+[—–]\s+.*$")
 _YOUTUBE_YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
@@ -1128,7 +1133,9 @@ def _format_youtube_marker(match: re.Match[str]) -> str:
     return f"{kind} {value}"
 
 
-def _prepare_youtube_title(value: str) -> str:
+def _prepare_youtube_title(value: str, *, is_tv: bool = False) -> str:
+    if is_tv:
+        value = _NUMERIC_ID_SUFFIX_RE.sub("", value)
     has_youtube_id = _YOUTUBE_ID_SUFFIX_RE.search(value) is not None
     has_separator = _YOUTUBE_SEPARATOR in value
     if not has_separator and not has_youtube_id:
@@ -1138,6 +1145,14 @@ def _prepare_youtube_title(value: str) -> str:
     sections = [
         section.strip() for section in stripped.split(_YOUTUBE_SEPARATOR)
     ]
+    if is_tv:
+        # A web series puts the episode and the series on either side of
+        # the separator, in whichever order the channel prefers, as in
+        # "Episode Title ｜ Series". Keeping only the first section, as
+        # for a film, would drop one of the two, and a lookup needs both
+        # to find the episode.
+        kept = [section for section in sections if section]
+        return " - ".join(kept) if kept else value
     # Dropping everything after an em/en dash removes the trailing
     # "— Director Name" of a YouTube upload, but it would equally
     # destroy a dash-separated subtitle. Only the separator identifies a
@@ -1446,7 +1461,7 @@ def cleanup_title(
 ) -> str:
     """Normalize release metadata while preserving legitimate title text."""
 
-    value = _prepare_youtube_title(value)
+    value = _prepare_youtube_title(value, is_tv=is_tv)
     value = _strip_upload_title_descriptor(value)
     tokens = _merge_decimal_episodes(_tokenize(value))
     if not tokens:

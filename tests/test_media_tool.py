@@ -651,6 +651,49 @@ class FilenameNormalizationTests(unittest.TestCase):
             is_tv=True,
         )
 
+    def test_tv_web_upload_keeps_series_and_episode_sections(self) -> None:
+        cases = {
+            "Example Episode ｜ Example Series [ExAmPlE0001].mkv": (
+                "Example Episode - Example Series.mkv"
+            ),
+            "Example Series ｜ Example Game 6 [ExAmPlE0002].mkv": (
+                "Example Series - Example Game 6.mkv"
+            ),
+            "Example Series ｜ Episode 3 [ExAmPlE0003].mkv": (
+                "Example Series S01E03.mkv"
+            ),
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assert_normalizes(source, expected, is_tv=True)
+
+    def test_tv_drops_numeric_download_id(self) -> None:
+        self.assert_normalizes(
+            "EXAMPLE SERIES - Example Episode [1234567890].mp4",
+            "EXAMPLE SERIES - Example Episode.mp4",
+            is_tv=True,
+        )
+        # A short bracketed number is not a site id and stays.
+        self.assert_normalizes(
+            "Example Series - Example Episode [12345].mkv",
+            "Example Series - Example Episode [12345].mkv",
+            is_tv=True,
+        )
+
+    def test_movie_upload_keeps_first_section_and_numeric_brackets(
+        self,
+    ) -> None:
+        self.assertEqual(
+            normalize_filename(
+                "Example Episode ｜ Example Series [ExAmPlE0001].mkv"
+            ),
+            "Example Episode.mkv",
+        )
+        self.assertEqual(
+            normalize_filename("Example Film [1234567890].mp4"),
+            "Example Film [1234567890].mp4",
+        )
+
     def test_numeric_tv_titles_are_not_seasonless_episodes(self) -> None:
         cases = {
             "The 500.mkv": "The 500.mkv",
