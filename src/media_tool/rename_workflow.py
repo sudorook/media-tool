@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .lookup import (
     LookupCancelled,
+    LookupResult,
     LookupService,
     MediaLookupError,
     ProviderMatch,
@@ -151,6 +152,36 @@ def select_provider_match(
         print("Invalid selection.", file=sys.stderr)
 
 
+def select_episode_match(
+    title: str,
+    choices: tuple[LookupResult, ...],
+) -> LookupResult | None:
+    """Prompt for the episode an unnumbered title names.
+
+    Returns ``None`` on an empty answer or end of input, which leaves
+    that one file as it is; the rest of the plan goes ahead.
+    """
+
+    print(f"Possible episodes for {title!r}:")
+    for index, choice in enumerate(choices, start=1):
+        print(
+            f"  {index}. {choice.display_title} "
+            f"[{choice.provider}:{choice.identifier}]"
+        )
+    while True:
+        try:
+            answer = input(
+                f"Select episode [1-{len(choices)}, empty to skip]: "
+            ).strip()
+        except EOFError:
+            answer = ""
+        if not answer:
+            return None
+        if answer.isdecimal() and 1 <= int(answer) <= len(choices):
+            return choices[int(answer) - 1]
+        print("Invalid selection.", file=sys.stderr)
+
+
 def lookup_service(
     media_type: str,
     provider_name: str,
@@ -166,6 +197,7 @@ def lookup_service(
         normalized_provider,
         web_fallback=web_fallback,
         selector=select_provider_match,
+        episode_selector=select_episode_match,
     )
 
 
@@ -330,11 +362,13 @@ def build_organization_plan(
         print(f"error: lookup failed: {error}", file=sys.stderr)
         return None
 
+    for skipped in plan.skipped:
+        print(f"warning: {skipped}", file=sys.stderr)
     if plan.errors:
         for error in plan.errors:
             print(f"error: {error}", file=sys.stderr)
         return None
-    held = directory_held_by_working_directory(plan)
+    held =directory_held_by_working_directory(plan)
     if held is not None:
         print(working_directory_message(held), file=sys.stderr)
         return None

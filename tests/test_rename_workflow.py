@@ -14,7 +14,13 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from media_tool.lookup import LookupCancelled, MediaLookupError, ProviderMatch
+from media_tool.lookup import (
+    EpisodeNotMatched,
+    LookupCancelled,
+    LookupResult,
+    MediaLookupError,
+    ProviderMatch,
+)
 from media_tool.naming import RenameOperation, RenamePlan, TitleMetadata
 from media_tool.prepare import MediaTarget
 from media_tool.rename_workflow import (
@@ -26,6 +32,7 @@ from media_tool.rename_workflow import (
     lookup_service,
     preview_directory,
     preview_path,
+    select_episode_match,
     select_provider_match,
     validate_lookup_arguments,
     working_directory_message,
@@ -162,6 +169,45 @@ class ProviderSelectionTests(unittest.TestCase):
                 select_provider_match(self.MATCHES)
 
 
+class EpisodeSelectionTests(unittest.TestCase):
+    CHOICES = (
+        LookupResult("tvdb", "100", "tv", "Example Docs", 1983, 2020, 1, "Night"),
+        LookupResult("tvdb", "200", "tv", "Example Docs", 1994, 1, 1, "Night"),
+    )
+
+    def test_lists_episodes_and_retries_invalid_selection(self) -> None:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with patch("builtins.input", side_effect=["3", "2"]), redirect_stdout(
+            stdout
+        ), redirect_stderr(stderr):
+            selected = select_episode_match(
+                "Example Docs - Night",
+                self.CHOICES,
+            )
+
+        self.assertEqual(selected, self.CHOICES[1])
+        output = stdout.getvalue()
+        self.assertIn("Possible episodes for 'Example Docs - Night':", output)
+        self.assertIn(
+            "1. Example Docs (1983) S2020E01 - Night [tvdb:100]",
+            output,
+        )
+        self.assertIn("Invalid selection.", stderr.getvalue())
+
+    def test_empty_answer_skips(self) -> None:
+        with patch("builtins.input", return_value=""), redirect_stdout(
+            io.StringIO()
+        ):
+            self.assertIsNone(select_episode_match("Example", self.CHOICES))
+
+    def test_eof_skips(self) -> None:
+        with patch("builtins.input", side_effect=EOFError), redirect_stdout(
+            io.StringIO()
+        ):
+            self.assertIsNone(select_episode_match("Example", self.CHOICES))
+
+
 class ServiceTests(unittest.TestCase):
     def test_lookup_service_normalizes_provider_and_media_type(self) -> None:
         with patch(
@@ -182,6 +228,7 @@ class ServiceTests(unittest.TestCase):
             "tvdb",
             web_fallback=True,
             selector=select_provider_match,
+            episode_selector=select_episode_match,
         )
 
     def test_lookup_service_keeps_known_provider(self) -> None:
@@ -195,6 +242,7 @@ class ServiceTests(unittest.TestCase):
             "tmdb",
             web_fallback=False,
             selector=select_provider_match,
+            episode_selector=select_episode_match,
         )
 
 
@@ -310,6 +358,44 @@ class OrganizationPlanningTests(unittest.TestCase):
         self.assertIsNone(result)
         self.assertIn("cannot configure lookup", stderr.getvalue())
         self.assertIn("missing credentials", stderr.getvalue())
+
+    def test_unmatched_episode_is_reported_and_others_planned(self) -> None:
+        class Service:
+            def resolve_name(self, title: str) -> TitleMetadata:
+                if "Unknown" in title:
+                    raise EpisodeNotMatched("no tvdb episode matches")
+                return TitleMetadata(f"{title} - Pilot", "tvdb", "100")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            matched = root / "Example Show S01E01.mkv"
+            unmatched = root / "Example Show - Unknown [1234567890].mkv"
+            for path in (matched, unmatched):
+                path.write_text("video", encoding="utf-8")
+            target = MediaTarget(root, (matched, unmatched), (matched, unmatched))
+            stderr = io.StringIO()
+            with patch(
+                "media_tool.rename_workflow.lookup_service",
+                return_value=Service(),
+            ), redirect_stderr(stderr), redirect_stdout(io.StringIO()):
+                result = build_organization_plan(
+                    self.arguments(media_type="tv", provider="tvdb"),
+                    target,
+                    "tvdb",
+                )
+
+        self.assertIsNotNone(result)
+        assert result is not None
+        plan, _ = result
+        self.assertEqual(
+            [operation.destination.name for operation in plan.operations],
+            ["Example Show S01E01 - Pilot.mkv"],
+        )
+        self.assertIn(
+            "warning: 'Example Show - Unknown [1234567890].mkv' left as is: "
+            "no tvdb episode matches",
+            stderr.getvalue(),
+        )
 
 
 class WorkingDirectoryTests(unittest.TestCase):

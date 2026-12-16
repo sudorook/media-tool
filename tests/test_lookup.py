@@ -21,6 +21,7 @@ from typing import Any
 from unittest.mock import Mock, patch
 
 from media_tool.lookup import (
+    EpisodeNotMatched,
     HttpClient,
     HttpTransport,
     LookupCancelled,
@@ -32,6 +33,7 @@ from media_tool.lookup import (
     ProviderMatch,
     ProviderRequestError,
     PublicPageProvider,
+    TitleSplit,
     TmdbProvider,
     TvdbProvider,
     _episode_from_table_rows,
@@ -39,8 +41,10 @@ from media_tool.lookup import (
     _tvdb_identifier,
     create_lookup_service,
     parse_cleaned_title,
+    title_similarity,
+    unnumbered_title_splits,
 )
-from media_tool.naming import TitleMetadata
+from media_tool.naming import SourceSkipped, TitleMetadata
 from tests.support import ISOLATED_CONFIG_HOME, credential_env
 
 
@@ -1741,6 +1745,231 @@ class ServiceTests(unittest.TestCase):
             with self.assertRaisesRegex(MediaLookupError, "offline"):
                 service.resolve(LookupQuery("movie", "Movie"))
         self.assertEqual(len(provider.queries), 1)
+
+
+class CatalogProvider(Provider):
+    """A provider whose search and episode lists come from a catalog."""
+
+    name = "tvdb"
+
+    def __init__(
+        self,
+        series: dict[str, tuple[ProviderMatch, ...]],
+        episodes: dict[str, tuple[tuple[int, int, str], ...]],
+    ) -> None:
+        self.series = series
+        self.episode_rows = episodes
+        self.searches: list[str] = []
+        self.listed: list[str] = []
+
+    def search(self, query: LookupQuery):
+        self.searches.append(query.title)
+        return self.series.get(query.title.casefold(), ())
+
+    def details(self, match: ProviderMatch, query: LookupQuery):
+        raise AssertionError("unnumbered matching must not call details")
+
+    def episodes(self, match: ProviderMatch):
+        self.listed.append(match.identifier)
+        return tuple(
+            LookupResult(
+                provider=self.name,
+                identifier=match.identifier,
+                media_type="tv",
+                title=match.title,
+                year=match.year,
+                season=season,
+                episode=episode,
+                episode_title=name,
+            )
+            for season, episode, name in self.episode_rows.get(
+                match.identifier, ()
+            )
+        )
+
+
+def documentary_catalog() -> CatalogProvider:
+    return CatalogProvider(
+        series={
+            "example docs": (
+                ProviderMatch("tvdb", "100", "Example Docs", 1983),
+                ProviderMatch("tvdb", "200", "Example Docs (AU)", 1994),
+                ProviderMatch("tvdb", "300", "Example Docs Extra", 2001),
+            ),
+            "example ramble": (
+                ProviderMatch("tvdb", "400", "Example Ramble", 2023),
+            ),
+        },
+        episodes={
+            "100": (
+                (2019, 5, "One in a Thousand"),
+                (2019, 6, "The Example’s Way"),
+                (2020, 1, "Example Night"),
+            ),
+            "200": ((1, 1, "Example Night"),),
+            "300": ((1, 1, "One in a Thousand"),),
+            "400": (
+                (1, 9, "Example Game 5"),
+                (1, 10, "Example Game 6"),
+            ),
+        },
+    )
+
+
+class UnnumberedTitleTests(unittest.TestCase):
+    def service(
+        self,
+        provider: Provider,
+        episode_selector=None,
+    ) -> LookupService:
+        return LookupService(
+            "tv",
+            provider=provider,
+            provider_name="tvdb",
+            episode_selector=episode_selector,
+        )
+
+    def test_splits_offer_both_orders_at_every_dash(self) -> None:
+        self.assertEqual(
+            unnumbered_title_splits("Example Docs (1983) - Part - Two"),
+            (
+                TitleSplit("Example Docs", "Part - Two", 1983),
+                TitleSplit("Part - Two", "Example Docs (1983)"),
+                TitleSplit("Example Docs (1983) - Part", "Two"),
+                TitleSplit("Two", "Example Docs (1983) - Part"),
+            ),
+        )
+        self.assertEqual(unnumbered_title_splits("Example Docs"), ())
+
+    def test_similarity_ignores_case_accents_and_punctuation(self) -> None:
+        self.assertEqual(
+            title_similarity("THE EXAMPLE'S WAY", "The Example’s Way"),
+            1.0,
+        )
+        self.assertEqual(title_similarity("Café & Bar", "cafe and bar"), 1.0)
+        self.assertLess(title_similarity("Example Night", "Other Day"), 0.6)
+
+    def test_series_first_title_resolves_by_episode_title(self) -> None:
+        provider = documentary_catalog()
+
+        result = self.service(provider).resolve_name(
+            "EXAMPLE DOCS - One in a Thousand"
+        )
+
+        # "Example Docs Extra" also has the episode, but only a close
+        # series name is considered, and "(AU)" is ignored when scoring.
+        self.assertEqual(
+            result.display_title,
+            "Example Docs (1983) S2019E05 - One in a Thousand",
+        )
+        self.assertEqual(provider.listed, ["100", "200"])
+
+    def test_episode_first_title_resolves_and_series_is_reused(self) -> None:
+        provider = documentary_catalog()
+        service = self.service(provider)
+
+        first = service.resolve_name("Example Game 6 - Example Ramble")
+        second = service.resolve_name("Example Game 5 - Example Ramble")
+
+        self.assertEqual(
+            first.display_title,
+            "Example Ramble (2023) S01E10 - Example Game 6",
+        )
+        self.assertEqual(
+            second.display_title,
+            "Example Ramble (2023) S01E09 - Example Game 5",
+        )
+        # The second file tries the confirmed series first and stops
+        # there, rather than searching its episode title as a series.
+        self.assertEqual(
+            provider.searches,
+            ["Example Game 6", "Example Ramble"],
+        )
+
+    def test_fuzzy_episode_match_is_automatic_when_clear(self) -> None:
+        result = self.service(documentary_catalog()).resolve_name(
+            "Example Docs - The Examples Way"
+        )
+
+        self.assertEqual(
+            result.display_title,
+            "Example Docs (1983) S2019E06 - The Example’s Way",
+        )
+
+    def test_ambiguous_episode_is_offered_for_a_choice(self) -> None:
+        offered: list[tuple[str, tuple[LookupResult, ...]]] = []
+
+        def choose(title, choices):
+            offered.append((title, choices))
+            return choices[1]
+
+        result = self.service(documentary_catalog(), choose).resolve_name(
+            "Example Docs - Example Night"
+        )
+
+        self.assertEqual(len(offered), 1)
+        self.assertEqual(
+            [choice.display_title for choice in offered[0][1]],
+            [
+                "Example Docs (1983) S2020E01 - Example Night",
+                "Example Docs (AU) (1994) S01E01 - Example Night",
+            ],
+        )
+        self.assertEqual(
+            result.display_title,
+            "Example Docs (AU) (1994) S01E01 - Example Night",
+        )
+
+    def test_declined_choice_skips_and_is_remembered(self) -> None:
+        calls: list[str] = []
+
+        def decline(title, choices):
+            calls.append(title)
+            return
+
+        service = self.service(documentary_catalog(), decline)
+
+        for _ in range(2):
+            with self.assertRaises(EpisodeNotMatched) as raised:
+                service.resolve_name("Example Docs - Example Night")
+            self.assertIsInstance(raised.exception, SourceSkipped)
+        self.assertEqual(calls, ["Example Docs - Example Night"])
+
+    def test_ambiguous_without_selector_skips(self) -> None:
+        with self.assertRaisesRegex(EpisodeNotMatched, "more than one"):
+            self.service(documentary_catalog()).resolve_name(
+                "Example Docs - Example Night"
+            )
+
+    def test_no_matching_series_or_episode_skips(self) -> None:
+        service = self.service(documentary_catalog())
+
+        for title in (
+            "Unknown Show - Example Night",
+            "Example Docs - Nothing Like It",
+            "Example Docs",
+        ):
+            with self.subTest(title=title):
+                with self.assertRaises(EpisodeNotMatched):
+                    service.resolve_name(title)
+
+    def test_transport_failure_is_not_a_skip(self) -> None:
+        provider = FakeProvider(
+            "tvdb",
+            search_error=ProviderRequestError("offline", status=503),
+        )
+
+        with self.assertRaises(ProviderRequestError):
+            self.service(provider).resolve_name("Example Docs - Example Night")
+
+    def test_provider_without_episode_lists_skips_with_reason(self) -> None:
+        provider = FakeProvider(
+            "tmdb",
+            matches=(ProviderMatch("tmdb", "1", "Example Docs", 1983),),
+        )
+
+        with self.assertRaisesRegex(EpisodeNotMatched, "cannot list"):
+            self.service(provider).resolve_name("Example Docs - Example Night")
 
 
 class WebFallbackTests(unittest.TestCase):

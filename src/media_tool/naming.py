@@ -294,6 +294,16 @@ class InvalidFilenameError(ValueError):
     """Raised when a supported media filename cannot be normalized safely."""
 
 
+class SourceSkipped(Exception):
+    """Raised to leave one source as it is without rejecting the plan.
+
+    An error rejects the whole plan, which is right when a name is wrong
+    in a way the user must fix. A lookup that finds no confident match,
+    or one the user declines, says nothing about the other files, so
+    those are kept and only this one is reported and left alone.
+    """
+
+
 class RenameExecutionError(OSError):
     """Raised when a validated rename plan fails partway through execution."""
 
@@ -389,12 +399,14 @@ class RenamePlan:
 
     ``errors`` being non-empty means the plan was rejected whole:
     ``operations`` and ``directory_operations`` are then empty, so a
-    partially valid tree is never half-renamed.
+    partially valid tree is never half-renamed. ``skipped`` explains the
+    sources left as they are, which do not reject the plan.
     """
 
     operations: tuple[RenameOperation, ...]
     errors: tuple[str, ...]
     directory_operations: tuple[RenameOperation, ...] = ()
+    skipped: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1839,16 +1851,18 @@ def _selected_sources(
 def _normalize_videos(
     selected: list[Path],
     normalizer: _Normalizer,
-) -> tuple[dict[Path, NormalizedFilename], dict[Path, str]]:
-    """Normalize the videos up front, keeping failures aside.
+) -> tuple[dict[Path, NormalizedFilename], dict[Path, str], dict[Path, str]]:
+    """Normalize the videos up front, keeping failures and skips aside.
 
     Subtitle companion matching needs every video's episode number
-    before any single source can be planned. Failures are held rather
-    than raised so they surface in source order with everything else.
+    before any single source can be planned. Failures and skips are held
+    rather than raised so they surface in source order with everything
+    else.
     """
 
     normalized_videos: dict[Path, NormalizedFilename] = {}
     errors: dict[Path, str] = {}
+    skipped: dict[Path, str] = {}
     for source in selected:
         if _plannable_kind(source) is not MediaKind.VIDEO:
             continue
@@ -1857,9 +1871,16 @@ def _normalize_videos(
         except (InvalidFilenameError, MediaProbeError) as error:
             errors[source] = str(error)
             continue
+        except SourceSkipped as skip:
+            skipped[source] = _skip_message(source, skip)
+            continue
         if normalized is not None:
             normalized_videos[source] = normalized
-    return normalized_videos, errors
+    return normalized_videos, errors, skipped
+
+
+def _skip_message(source: Path, skip: SourceSkipped) -> str:
+    return f"{source.name!r} left as is: {skip}"
 
 
 def _normalized_for_source(
@@ -1998,7 +2019,7 @@ def build_rename_plan(
         is_tv=is_tv,
     )
     selected = _selected_sources(directory, sources)
-    normalized_videos, normalization_errors = _normalize_videos(
+    normalized_videos, normalization_errors, video_skips = _normalize_videos(
         selected,
         normalizer,
     )
@@ -2010,6 +2031,7 @@ def build_rename_plan(
 
     candidates: list[RenameOperation] = []
     errors: list[str] = []
+    skipped: list[str] = []
     destinations: dict[str, Path] = {}
     directory_candidates: dict[str, RenameOperation] = {}
 
@@ -2019,6 +2041,9 @@ def build_rename_plan(
             continue
         if source in normalization_errors:
             errors.append(normalization_errors[source])
+            continue
+        if source in video_skips:
+            skipped.append(video_skips[source])
             continue
 
         try:
@@ -2045,6 +2070,9 @@ def build_rename_plan(
             )
         except (InvalidFilenameError, MediaProbeError) as error:
             errors.append(str(error))
+            continue
+        except SourceSkipped as skip:
+            skipped.append(_skip_message(source, skip))
             continue
 
         # Compared as text: PurePath equality folds case on Windows, so
@@ -2082,11 +2110,13 @@ def build_rename_plan(
             operations=(),
             errors=tuple(errors),
             directory_operations=(),
+            skipped=tuple(skipped),
         )
     return RenamePlan(
         operations=tuple(candidates),
         errors=(),
         directory_operations=tuple(directory_operations),
+        skipped=tuple(skipped),
     )
 def portable_name_component(component: str) -> str:
     """Rewrite one path component so Windows and SMB can store it.

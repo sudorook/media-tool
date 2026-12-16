@@ -23,7 +23,10 @@ from media_tool.naming import (
     RenamePlan,
     TitleMetadata,
 )
-from media_tool.rename_workflow import select_provider_match
+from media_tool.rename_workflow import (
+    select_episode_match,
+    select_provider_match,
+)
 from tests.support import FakeLookupService as _FakeLookupService
 from tests.support import cli_io, entry_named, needs_literal_names
 
@@ -239,6 +242,7 @@ class LookupArgumentTests(CliHarness):
             "tvdb",
             web_fallback=False,
             selector=select_provider_match,
+            episode_selector=select_episode_match,
         )
 
     def test_defaults_to_tmdb_for_movie_lookup(self) -> None:
@@ -256,6 +260,7 @@ class LookupArgumentTests(CliHarness):
             "tmdb",
             web_fallback=False,
             selector=select_provider_match,
+            episode_selector=select_episode_match,
         )
 
     def test_requires_lookup_for_provider_and_fallback(self) -> None:
@@ -328,6 +333,7 @@ class LookupArgumentTests(CliHarness):
             "tvdb",
             web_fallback=True,
             selector=select_provider_match,
+            episode_selector=select_episode_match,
         )
 
 

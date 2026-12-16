@@ -6,9 +6,11 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import re
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -18,7 +20,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from .naming import TitleMetadata
+from .naming import SourceSkipped, TitleMetadata
 
 MediaType = Literal["movie", "tv"]
 ProviderName = Literal["tmdb", "tvdb"]
@@ -83,6 +85,15 @@ class ProviderRequestError(MediaLookupError):
     def __init__(self, message: str, *, status: int | None = None) -> None:
         super().__init__(message)
         self.status = status
+
+
+class EpisodeNotMatched(MediaLookupError, SourceSkipped):
+    """Raised when a title without SxxEyy matches no episode confidently.
+
+    A ``SourceSkipped`` as well, so a rename plan leaves that one file
+    alone and keeps the rest; a ``MediaLookupError`` for callers that
+    resolve a single title.
+    """
 
 
 @dataclass(frozen=True)
@@ -152,6 +163,12 @@ class LookupResult:
 
 
 Selector = Callable[[tuple[ProviderMatch, ...]], ProviderMatch]
+# Given the cleaned title and the candidate episodes, return the chosen
+# one, or None to leave the file as it is.
+EpisodeSelector = Callable[
+    [str, tuple[LookupResult, ...]],
+    LookupResult | None,
+]
 
 
 class Provider:
@@ -1651,6 +1668,124 @@ def _select_match(
     return selected
 
 
+# Matching a title that carries no SxxEyy. The series must match closely,
+# since every episode of a wrong series is a chance for a false episode
+# match. An episode at or above the automatic score, and clear of the
+# runner-up by the margin, is taken without asking; anything else above
+# the prompt score is offered for a choice.
+_SERIES_MATCH_SCORE = 0.85
+_EPISODE_AUTOMATIC_SCORE = 0.9
+_EPISODE_AUTOMATIC_MARGIN = 0.05
+_EPISODE_PROMPT_SCORE = 0.6
+_MAX_SERIES_CANDIDATES = 3
+_MAX_EPISODE_CHOICES = 5
+_TITLE_SECTION_RE = re.compile(r"\s+-\s+")
+_TRAILING_QUALIFIER_RE = re.compile(r"\s*\([^()]*\)\s*$")
+_APOSTROPHE_RE = re.compile(r"['’‘`]")
+_NON_WORD_RE = re.compile(r"[\W_]+")
+
+
+def _match_key(value: str) -> str:
+    """Fold a title to compare it loosely.
+
+    Accents, case, apostrophes and other punctuation, "&" against
+    "and", and spacing all vary between a site's upload title and the
+    provider's listing without making them different titles.
+    """
+
+    decomposed = unicodedata.normalize("NFKD", value)
+    text = "".join(
+        character
+        for character in decomposed
+        if not unicodedata.combining(character)
+    )
+    text = text.casefold().replace("&", " and ")
+    text = _APOSTROPHE_RE.sub("", text)
+    return " ".join(_NON_WORD_RE.sub(" ", text).split())
+
+
+def title_similarity(left: str, right: str) -> float:
+    """Score two titles from 0 to 1, 1 meaning equal once folded."""
+
+    left_key = _match_key(left)
+    right_key = _match_key(right)
+    if not left_key or not right_key:
+        return 0.0
+    if left_key == right_key:
+        return 1.0
+    return difflib.SequenceMatcher(None, left_key, right_key).ratio()
+
+
+def _series_similarity(wanted: str, candidate: str) -> float:
+    # Providers tell apart series sharing a name with a trailing "(1983)"
+    # or "(US)", which an upload title never carries.
+    return max(
+        title_similarity(wanted, candidate),
+        title_similarity(
+            wanted,
+            _TRAILING_QUALIFIER_RE.sub("", candidate),
+        ),
+    )
+
+
+@dataclass(frozen=True)
+class TitleSplit:
+    """One reading of an unnumbered title as series and episode."""
+
+    series: str
+    episode_title: str
+    year: int | None = None
+
+
+def unnumbered_title_splits(cleaned_title: str) -> tuple[TitleSplit, ...]:
+    """List the ways a "Series - Episode" title can be read.
+
+    Both orders are offered at every " - ", since an upload names the
+    series first or last as the site pleases ("Series - Episode" from
+    one, "Episode - Series" from another), and either side may hold a
+    dash of its own.
+    """
+
+    sections = _TITLE_SECTION_RE.split(" ".join(cleaned_title.split()))
+    splits: list[TitleSplit] = []
+    for index in range(1, len(sections)):
+        left = " - ".join(sections[:index]).strip()
+        right = " - ".join(sections[index:]).strip()
+        for series, episode_title in ((left, right), (right, left)):
+            if not series or not episode_title:
+                continue
+            match = _TRAILING_YEAR_RE.fullmatch(series)
+            year_text = match.group("year") if match is not None else None
+            split = TitleSplit(
+                series=(
+                    match.group("title").strip()
+                    if match is not None
+                    else series
+                ),
+                episode_title=episode_title,
+                year=int(year_text) if year_text else None,
+            )
+            if split not in splits:
+                splits.append(split)
+    return tuple(splits)
+
+
+@dataclass(frozen=True)
+class _EpisodeCandidate:
+    score: float
+    series_score: float
+    result: LookupResult
+
+
+def _episode_identity(result: LookupResult) -> tuple[object, ...]:
+    return (
+        result.provider,
+        result.identifier,
+        result.season,
+        result.episode,
+    )
+
+
 class LookupService:
     """Resolve cleaned titles through API providers and optional web fallback."""
 
@@ -1663,24 +1798,34 @@ class LookupService:
         fallback: Provider | None = None,
         selector: Selector | None = None,
         configuration_error: str | None = None,
+        episode_selector: EpisodeSelector | None = None,
     ) -> None:
         self.media_type: MediaType = media_type
         self.provider_name = provider_name
         self.provider = provider
         self.fallback = fallback
         self.selector = selector
+        self.episode_selector = episode_selector
         self.configuration_error = configuration_error
         self._resolved: dict[str, LookupResult] = {}
         self._matches: dict[str, tuple[ProviderMatch, ...]] = {}
         self._search_errors: dict[str, MediaLookupError] = {}
         self._selections: dict[str, ProviderMatch] = {}
+        self._unnumbered: dict[str, LookupResult | EpisodeNotMatched] = {}
+        self._confirmed_series: set[str] = set()
 
     def resolve_title(self, cleaned_title: str) -> str:
         return self.resolve_name(cleaned_title).display_title
 
     def resolve_name(self, cleaned_title: str) -> TitleMetadata:
-        query = parse_cleaned_title(cleaned_title, self.media_type)
-        result = self.resolve(query)
+        try:
+            query = parse_cleaned_title(cleaned_title, self.media_type)
+        except MediaLookupError:
+            if self.media_type != "tv" or not cleaned_title.strip():
+                raise
+            result = self.resolve_unnumbered(cleaned_title)
+        else:
+            result = self.resolve(query)
         return TitleMetadata(
             display_title=result.display_title,
             provider=result.provider,
@@ -1752,6 +1897,196 @@ class LookupService:
         detail = "; ".join(errors) if errors else "no usable provider result"
         raise MediaLookupError(
             f"cannot resolve {query.title!r} with {self.provider_name}: {detail}"
+        )
+
+    def resolve_unnumbered(self, cleaned_title: str) -> LookupResult:
+        """Find the episode a "Series - Episode" title names.
+
+        Each reading of the title as series and episode is searched for
+        a closely matching series, whose episodes are then compared with
+        the episode title. One clear match is taken; several, or one
+        that is only close, go to the episode selector; none, or a
+        declined choice, raise ``EpisodeNotMatched``. The outcome is
+        cached, so a subtitle beside the video asks nothing again.
+
+        Transport and credential failures still raise as ordinary lookup
+        errors: they say nothing about this file and would fail the
+        next one too.
+        """
+
+        key = " ".join(cleaned_title.split()).casefold()
+        cached = self._unnumbered.get(key)
+        if isinstance(cached, EpisodeNotMatched):
+            raise cached
+        if cached is not None:
+            return cached
+        try:
+            result = self._match_unnumbered(cleaned_title)
+        except EpisodeNotMatched as error:
+            self._unnumbered[key] = error
+            raise
+        self._unnumbered[key] = result
+        return result
+
+    def _match_unnumbered(self, cleaned_title: str) -> LookupResult:
+        splits = unnumbered_title_splits(cleaned_title)
+        if not splits:
+            raise EpisodeNotMatched(
+                f"{cleaned_title!r} has no SxxEyy and no "
+                "'Series - Episode' title to match"
+            )
+        providers = [
+            provider
+            for provider in (self.provider, self.fallback)
+            if provider is not None
+        ]
+        if not providers:
+            raise MediaLookupError(
+                self.configuration_error
+                or f"{self.provider_name} credentials are not configured"
+            )
+        # A series confirmed by an earlier file goes first, so a folder
+        # of one web series does not search each episode title as a
+        # series name once the series is known.
+        ordered = sorted(
+            splits,
+            key=lambda split: (
+                _normalized_title(split.series) not in self._confirmed_series
+            ),
+        )
+
+        candidates: dict[tuple[object, ...], _EpisodeCandidate] = {}
+        reasons: list[str] = []
+        for split in ordered:
+            for provider in providers:
+                self._score_split(provider, split, candidates, reasons)
+            if self._automatic(candidates) is not None:
+                break
+
+        ranked = sorted(
+            candidates.values(),
+            key=lambda candidate: (candidate.score, candidate.series_score),
+            reverse=True,
+        )
+        if not ranked:
+            detail = f": {'; '.join(reasons)}" if reasons else ""
+            raise EpisodeNotMatched(
+                f"no {self.provider_name} episode matches "
+                f"{cleaned_title!r}{detail}"
+            )
+        automatic = self._automatic(candidates)
+        if automatic is not None:
+            selected = automatic
+        else:
+            choices = tuple(
+                candidate.result
+                for candidate in ranked[:_MAX_EPISODE_CHOICES]
+            )
+            if self.episode_selector is None:
+                raise EpisodeNotMatched(
+                    f"{cleaned_title!r} matches more than one "
+                    f"{self.provider_name} episode loosely"
+                )
+            chosen = self.episode_selector(cleaned_title, choices)
+            if chosen is None:
+                raise EpisodeNotMatched("no episode chosen")
+            if chosen not in choices:
+                raise EpisodeNotMatched(
+                    "the chosen episode is not among the matches"
+                )
+            selected = chosen
+        self._confirmed_series.add(_normalized_title(selected.title))
+        for split in splits:
+            if _series_similarity(split.series, selected.title) >= (
+                _SERIES_MATCH_SCORE
+            ):
+                self._confirmed_series.add(_normalized_title(split.series))
+        return selected
+
+    def _score_split(
+        self,
+        provider: Provider,
+        split: TitleSplit,
+        candidates: dict[tuple[object, ...], _EpisodeCandidate],
+        reasons: list[str],
+    ) -> None:
+        query = LookupQuery("tv", split.series, year=split.year)
+        search_key = _search_key(provider.name, query)
+        matches = self._matches.get(search_key)
+        if matches is None:
+            search_error = self._search_errors.get(search_key)
+            if search_error is not None:
+                reasons.append(str(search_error))
+                return
+            try:
+                matches = provider.search(query)
+            except ProviderRequestError:
+                raise
+            except MediaLookupError as error:
+                self._search_errors[search_key] = error
+                reasons.append(str(error))
+                return
+            self._matches[search_key] = matches
+
+        series = sorted(
+            (
+                (_series_similarity(split.series, match.title), match)
+                for match in matches
+                if split.year is None or match.year in {None, split.year}
+            ),
+            key=lambda scored: scored[0],
+            reverse=True,
+        )
+        series = [
+            scored for scored in series if scored[0] >= _SERIES_MATCH_SCORE
+        ][:_MAX_SERIES_CANDIDATES]
+        for series_score, match in series:
+            try:
+                episodes = provider.episodes(match)
+            except ProviderRequestError:
+                raise
+            except MediaLookupError as error:
+                if str(error) not in reasons:
+                    reasons.append(str(error))
+                continue
+            for episode in episodes:
+                if not episode.episode_title:
+                    continue
+                score = title_similarity(
+                    split.episode_title,
+                    episode.episode_title,
+                )
+                if score < _EPISODE_PROMPT_SCORE:
+                    continue
+                identity = _episode_identity(episode)
+                previous = candidates.get(identity)
+                if previous is None or (score, series_score) > (
+                    previous.score,
+                    previous.series_score,
+                ):
+                    candidates[identity] = _EpisodeCandidate(
+                        score=score,
+                        series_score=series_score,
+                        result=episode,
+                    )
+
+    @staticmethod
+    def _automatic(
+        candidates: Mapping[tuple[object, ...], _EpisodeCandidate],
+    ) -> LookupResult | None:
+        ranked = sorted(
+            (candidate.score for candidate in candidates.values()),
+            reverse=True,
+        )
+        if not ranked or ranked[0] < _EPISODE_AUTOMATIC_SCORE:
+            return None
+        runner_up = ranked[1] if len(ranked) > 1 else 0.0
+        if ranked[0] - runner_up < _EPISODE_AUTOMATIC_MARGIN:
+            return None
+        return next(
+            candidate.result
+            for candidate in candidates.values()
+            if candidate.score == ranked[0]
         )
 
 
@@ -1869,6 +2204,7 @@ def create_lookup_service(
     web_fallback: bool = False,
     selector: Selector | None = None,
     http: HttpTransport | None = None,
+    episode_selector: EpisodeSelector | None = None,
 ) -> LookupService:
     """Create a configured lookup service without performing network I/O."""
 
@@ -1907,10 +2243,13 @@ def create_lookup_service(
         provider_name=provider_name,
         fallback=fallback,
         selector=selector,
+        episode_selector=episode_selector,
     )
 
 
 __all__ = [
+    "EpisodeNotMatched",
+    "EpisodeSelector",
     "HttpClient",
     "HttpTransport",
     "LookupCancelled",
@@ -1926,7 +2265,10 @@ __all__ = [
     "PublicPageProvider",
     "Selector",
     "TmdbProvider",
+    "TitleSplit",
     "TvdbProvider",
     "create_lookup_service",
     "parse_cleaned_title",
+    "title_similarity",
+    "unnumbered_title_splits",
 ]

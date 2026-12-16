@@ -31,6 +31,7 @@ from media_tool import (
 )
 from media_tool.naming import (
     PlannedDestination,
+    SourceSkipped,
     TitleMetadata,
     is_case_only_rename,
     is_extra_media,
@@ -1027,6 +1028,38 @@ class ExtraMediaClassificationTests(unittest.TestCase):
 
 
 class RenamePlanTests(unittest.TestCase):
+    def test_skipped_source_is_left_and_the_rest_planned(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Example Show S01E01.mkv").write_text("a", encoding="utf-8")
+            (root / "Example Show - Unknown Episode [1234567890].mkv").write_text(
+                "b", encoding="utf-8"
+            )
+            (root / "Example Show - Unknown Episode [1234567890].en.srt").write_text(
+                "c", encoding="utf-8"
+            )
+
+            def lookup(title: str) -> str:
+                if "Unknown" in title:
+                    raise SourceSkipped("no episode matches")
+                return f"{title} - Pilot"
+
+            plan = build_rename_plan(root, is_tv=True, title_lookup=lookup)
+
+            self.assertEqual(plan.errors, ())
+            self.assertEqual(
+                [operation.destination.name for operation in plan.operations],
+                ["Example Show S01E01 - Pilot.mkv"],
+            )
+            self.assertEqual(
+                plan.skipped,
+                tuple(
+                    f"'Example Show - Unknown Episode [1234567890]{suffix}' "
+                    "left as is: no episode matches"
+                    for suffix in (".en.srt", ".mkv")
+                ),
+            )
+
     def test_rejects_existing_destination_before_rename(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
