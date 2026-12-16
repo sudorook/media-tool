@@ -172,6 +172,11 @@ accepts the container formats handled by the metadata planner, including AVI,
 Matroska, MP4, M4V, MOV, and WebM, plus JPEG files with `.jpg` or `.jpeg`
 extensions.
 
+The rebuilt file carries no creation date and does not name the FFmpeg version
+that wrote it. Matroska files keep a bare `Lavf` as their encoder and muxing
+application, which FFmpeg always writes and which the format requires.
+Embedding subtitles leaves the same.
+
 This command changes the input immediately. Use `-k`, `--keep`, or `--backup` to
 retain the original after success, as a file named
 `<filename>_YYYYMMDD-HHMMSS.bak` beside it. This differs from `prepare` and

@@ -307,6 +307,8 @@ class CommandTests(unittest.TestCase):
                 "title=Commentary",
                 "-metadata:s:a:1",
                 "handler_name=Commentary",
+                "-fflags",
+                "+bitexact",
                 "-f",
                 "matroska",
                 "-y",

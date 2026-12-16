@@ -110,6 +110,8 @@ class RealRemuxIntegrationTests(unittest.TestCase):
                 "title=Release.Name.2020.1080p",
                 "-metadata",
                 "comment=delete me",
+                "-metadata",
+                "creation_time=2020-01-01T00:00:00Z",
                 "-metadata:s:v:0",
                 "title=Release.Name.2020.1080p",
                 "-metadata:s:v:0",
@@ -198,6 +200,8 @@ class RealRemuxIntegrationTests(unittest.TestCase):
                 "title=Release.Name.2020.1080p",
                 "-metadata",
                 "comment=delete me",
+                "-metadata",
+                "creation_time=2020-01-01T00:00:00Z",
                 "-metadata:s:v:0",
                 "title=Release.Name.2020.1080p",
                 "-metadata:s:v:0",
@@ -250,6 +254,8 @@ class RealRemuxIntegrationTests(unittest.TestCase):
                 "title=Release.Name.2020.1080p",
                 "-metadata",
                 "comment=delete me",
+                "-metadata",
+                "creation_time=2020-01-01T00:00:00Z",
                 "-metadata:s:v:0",
                 "title=Release.Name.2020.1080p",
                 "-metadata:s:v:0",
@@ -271,6 +277,16 @@ class RealRemuxIntegrationTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls) -> None:
         cls.temporary.cleanup()
+
+    def assert_no_muxer_identity(self, format_tags: dict[str, str]) -> None:
+        """No date, and no FFmpeg build beyond Matroska's bare "Lavf".
+
+        FFmpeg writes that one tag into every Matroska file it muxes;
+        only the version after it identifies the build.
+        """
+
+        self.assertNotIn("creation_time", format_tags)
+        self.assertIn(format_tags.get("encoder"), {None, "Lavf"})
 
     def copy_fixture(
         self,
@@ -437,6 +453,7 @@ class RealRemuxIntegrationTests(unittest.TestCase):
         }
         self.assertNotIn("title", format_tags)
         self.assertNotIn("comment", format_tags)
+        self.assert_no_muxer_identity(format_tags)
 
     def test_strip_preserves_attached_cover_and_mjpeg_video(self) -> None:
         source = self.copy_fixture(
@@ -480,6 +497,7 @@ class RealRemuxIntegrationTests(unittest.TestCase):
         }
         self.assertNotIn("title", format_tags)
         self.assertNotIn("comment", format_tags)
+        self.assert_no_muxer_identity(format_tags)
 
     def test_strip_preserves_data_streams(self) -> None:
         source = self.copy_fixture(
@@ -511,6 +529,7 @@ class RealRemuxIntegrationTests(unittest.TestCase):
         }
         self.assertNotIn("title", format_tags)
         self.assertNotIn("comment", format_tags)
+        self.assert_no_muxer_identity(format_tags)
 
     def test_embed_preserves_structure_and_removes_sidecar(self) -> None:
         source = self.copy_fixture("Movie2020.mkv")
@@ -599,6 +618,7 @@ class RealRemuxIntegrationTests(unittest.TestCase):
         }
         self.assertNotIn("title", format_tags)
         self.assertNotIn("comment", format_tags)
+        self.assert_no_muxer_identity(format_tags)
         self.assertFalse(subtitle.exists())
 
 

@@ -42,9 +42,18 @@ def ffmpeg_output_args(
     output_format: str,
     destination: Path,
 ) -> list[str]:
-    """Build output arguments for one media path."""
+    """Build output arguments for one media path.
+
+    ``+bitexact`` stops the muxer stamping the file with the FFmpeg build
+    that wrote it: without it a stripped MKV gains ``ENCODER=Lavf63.1.102``
+    and an MP4 an ``encoder`` tag of the same, after ``-map_metadata -1``
+    has removed the source's. Matroska still gets a bare ``Lavf``, which
+    FFmpeg always writes there. Stream data is unaffected.
+    """
 
     return [
+        "-fflags",
+        "+bitexact",
         "-f",
         output_format,
         "-y",

@@ -72,6 +72,8 @@ class FfmpegFragmentTests(unittest.TestCase):
                 destination=Path("/media/.Movie.tmp.mkv"),
             ),
             [
+                "-fflags",
+                "+bitexact",
                 "-f",
                 "matroska",
                 "-y",

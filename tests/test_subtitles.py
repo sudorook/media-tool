@@ -954,6 +954,8 @@ class CommandTests(unittest.TestCase):
                     "0",
                     "-disposition:s:0",
                     "+default",
+                    "-fflags",
+                    "+bitexact",
                     "-f",
                     "matroska",
                     "-y",
