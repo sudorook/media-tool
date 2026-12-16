@@ -29,6 +29,7 @@ class CommandTableTests(unittest.TestCase):
         "rename": ("media_tool.cli", "main"),
         "strip": ("media_tool.metadata_cli", "main"),
         "subtitles": ("media_tool.subtitles_cli", "main"),
+        "version": ("media_tool.main", "version_main"),
     }
 
     def test_every_command_resolves_to_the_right_module(self) -> None:

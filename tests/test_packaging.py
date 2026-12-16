@@ -87,7 +87,7 @@ class EntryPointTests(unittest.TestCase):
 
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertTrue(completed.stdout.startswith("usage: media-tool"))
-        for command in ("prepare", "rename", "strip", "subtitles"):
+        for command in ("prepare", "rename", "strip", "subtitles", "version"):
             self.assertIn(command, completed.stdout)
 
     def test_module_invocation_propagates_the_exit_status(self) -> None:

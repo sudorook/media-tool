@@ -443,7 +443,14 @@ media-tool prepare
 media-tool rename
 media-tool strip
 media-tool subtitles
+media-tool version
 ```
+
+`media-tool version`, or `media-tool --version`, prints which build is
+running. A release prints its number, such as `0.7.2`. A build from a later
+commit names that commit, such as `0.7.3.dev4+gd13c6a5`, or `0.7.2+gd13c6a5`
+from `nix-build`. Run from a git checkout, it describes the checkout and adds
+`.dirty` when there are uncommitted changes.
 
 Earlier versions also installed `vidname-cleanup`, `strip-metadata`, and
 `add-subtitles` as standalone commands. They have been removed; use the

@@ -14,12 +14,42 @@ from .cli import main as rename_main
 from .metadata_cli import main as strip_main
 from .prepare_cli import main as prepare_main
 from .subtitles_cli import main as subtitles_main
+from .version import version
+
+
+def version_main(
+    argv: Sequence[str] | None = None,
+    *,
+    prog: str = "media-tool version",
+) -> int:
+    """Print the version, as ``--version`` does."""
+
+    argparse.ArgumentParser(
+        prog=prog,
+        description="Print the media-tool version.",
+    ).parse_args(list(argv or ()))
+    print(f"media-tool {version()}")
+    return 0
+
+
+class _VersionAction(argparse.Action):
+    """``--version``, resolved only when asked for.
+
+    argparse's own version action takes the text when the parser is
+    built, which would run git on every invocation from a checkout.
+    """
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(f"media-tool {version()}")
+        parser.exit()
+
 
 _COMMANDS: dict[str, Callable[..., int]] = {
     "prepare": prepare_main,
     "rename": rename_main,
     "strip": strip_main,
     "subtitles": subtitles_main,
+    "version": version_main,
 }
 
 
@@ -32,9 +62,15 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--version",
+        action=_VersionAction,
+        nargs=0,
+        help="print the version and exit",
+    )
+    parser.add_argument(
         "command",
         choices=tuple(_COMMANDS),
-        help="workflow to run",
+        help="workflow to run, or version",
     )
     return parser
 

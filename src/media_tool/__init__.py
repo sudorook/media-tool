@@ -159,3 +159,13 @@ __all__ = [
     "parse_movie_edition",
     "strip_version_label",
 ]
+
+
+def __getattr__(name: str) -> str:
+    # ``__version__`` is resolved on first use rather than at import, so
+    # importing the package from a checkout does not run git.
+    if name == "__version__":
+        from .version import version
+
+        return version()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
